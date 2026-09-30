@@ -247,6 +247,30 @@ export interface SentenceCompletionCallbacks {
 const SENTENCE_MAX_TOKENS = 80;
 const SENTENCE_TEMP = 1;
 
+export function getUsageCost(usage: UsageInfo): number {
+  if (usage.cost !== 0) {
+    return usage.cost;
+  }
+
+  const upstreamCost = usage.cost_details?.upstream_inference_cost;
+  if (typeof upstreamCost === 'number' && upstreamCost > 0) {
+    return upstreamCost;
+  }
+
+  const promptCost = usage.cost_details?.upstream_inference_prompt_cost || 0;
+  const completionCost = usage.cost_details?.upstream_inference_completions_cost || 0;
+  return promptCost + completionCost;
+}
+
+function normalizeUsage(usage: UsageInfo): UsageInfo {
+  const cost = getUsageCost(usage);
+  return cost === usage.cost ? usage : { ...usage, cost };
+}
+
+function normalizeCompletionChunk(chunk: CompletionChunk): CompletionChunk {
+  return chunk.usage ? { ...chunk, usage: normalizeUsage(chunk.usage) } : chunk;
+}
+
 function buildCompletionModelProviderConfig(model: CompletionModelConfig): ProviderConfig | undefined {
   const provider: ProviderConfig = {};
 
@@ -357,6 +381,7 @@ export async function streamSentenceCompletion(
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${model.token}`,
+          'X-Title': 'goonWriter',
         },
         body: JSON.stringify({
           model: model.modelId,
@@ -383,7 +408,7 @@ export async function streamSentenceCompletion(
           return processChunk(content);
         }
         if (data.usage) {
-          callbacks.onUsage(data.usage);
+          callbacks.onUsage(normalizeUsage(data.usage));
         }
         return false;
       });
@@ -393,6 +418,7 @@ export async function streamSentenceCompletion(
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${model.token}`,
+          'X-Title': 'goonWriter',
         },
         body: JSON.stringify({
           model: model.modelId,
@@ -419,7 +445,7 @@ export async function streamSentenceCompletion(
           return processChunk(text);
         }
         if (data.usage) {
-          callbacks.onUsage(data.usage);
+          callbacks.onUsage(normalizeUsage(data.usage));
         }
         return false;
       });
@@ -486,7 +512,7 @@ export async function requestSentenceCompletion(
 
     return {
       text: data.choices?.[0]?.message?.content || '',
-      usage: data.usage,
+      usage: data.usage ? normalizeUsage(data.usage) : undefined,
     };
   }
 
@@ -518,7 +544,7 @@ export async function requestSentenceCompletion(
 
   return {
     text: data.choices?.[0]?.text || '',
-    usage: data.usage,
+    usage: data.usage ? normalizeUsage(data.usage) : undefined,
   };
 }
 
@@ -630,15 +656,16 @@ export async function streamCompletion(
         }
         
         if (parsed) {
+          const normalizedChunk = normalizeCompletionChunk(parsed);
           // Update metadata
-          callbacks.onMetadata(parsed);
+          callbacks.onMetadata(normalizedChunk);
           
           // Extract text (can be in 'text' and/or 'reasoning' property)
           const reasoning = (parsed.choices?.[0]?.reasoning as string) || '';
           const textContent = parsed.choices?.[0]?.text || '';
           
           if (reasoning || textContent) {
-            callbacks.onChunk({ text: textContent || '', reasoning }, parsed);
+            callbacks.onChunk({ text: textContent || '', reasoning }, normalizedChunk);
           }
         }
       }
@@ -648,12 +675,13 @@ export async function streamCompletion(
     if (buffer.trim()) {
       const parsed = parseSSELine(buffer);
       if (parsed && parsed !== 'done') {
-        callbacks.onMetadata(parsed);
+        const normalizedChunk = normalizeCompletionChunk(parsed);
+        callbacks.onMetadata(normalizedChunk);
         const reasoning = (parsed.choices?.[0]?.reasoning as string) || '';
         const textContent = parsed.choices?.[0]?.text || '';
         
         if (reasoning || textContent) {
-          callbacks.onChunk({ text: textContent || '', reasoning }, parsed);
+          callbacks.onChunk({ text: textContent || '', reasoning }, normalizedChunk);
         }
       }
     }
@@ -709,7 +737,7 @@ function chatChunkToCompletionChunk(chunk: ChatCompletionChunk): CompletionChunk
       reasoning_details: c.delta.reasoning_details || [],
       text: c.delta.content || '',
     })),
-    usage: chunk.usage,
+    usage: chunk.usage ? normalizeUsage(chunk.usage) : undefined,
   };
 }
 
