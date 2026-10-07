@@ -1,0 +1,1 @@
+Never write test cases for your changes. They're useless and a waste of time.

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useModelStore, useGenerationStore, useDataStore, useAppStore, useCompletionModelStore } from '../../stores';
 import { replacePlaceholdersWithModelTokens, streamCompletion, streamChatCompletion } from '../../services/llmService';
 import { storySectionsToChatMessages, storySectionsToGenerationPrompt } from '../../services/storySections';
+import { createPrefillFilter, splitStreamedContent } from '../../services/streamedContent';
 import { resolveSectionsForGeneration } from '../../services/promptEngineering';
 import { createId } from '../../services/id';
 import { fetchOpenRouterModelInfo } from '../../services/apiService';
@@ -286,60 +287,6 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
     return { sections: next, assistantIndex: next.length - 1 };
   };
 
-  const splitStreamedContent = (
-    rawChunk: string,
-    state: { inThink: boolean; buffer: string },
-    thinkTagPrefix: string,
-    thinkTagSuffix: string
-  ): { responsePart: string; thinkingPart: string } => {
-    // Some providers emit raw <think> tags in the text stream; others emit only a closing tag.
-    if (!thinkTagPrefix || !thinkTagSuffix) {
-      return { responsePart: rawChunk, thinkingPart: '' };
-    }
-
-    state.buffer += rawChunk;
-    let responsePart = '';
-    let thinkingPart = '';
-
-    while (state.buffer.length > 0) {
-      if (state.inThink) {
-        // Continue consuming buffered text as reasoning until we see a closing think tag.
-        const endIdx = state.buffer.indexOf(thinkTagSuffix);
-        if (endIdx === -1) {
-          thinkingPart += state.buffer;
-          state.buffer = '';
-          break;
-        }
-        thinkingPart += state.buffer.slice(0, endIdx);
-        state.buffer = state.buffer.slice(endIdx + thinkTagSuffix.length);
-        state.inThink = false;
-        continue;
-      }
-
-      const startIdx = state.buffer.indexOf(thinkTagPrefix);
-      const endIdx = state.buffer.indexOf(thinkTagSuffix);
-
-      if (endIdx !== -1 && (startIdx === -1 || endIdx < startIdx)) {
-        // Handle streams that start with "reasoning</think>" (no opening tag).
-        thinkingPart += state.buffer.slice(0, endIdx);
-        state.buffer = state.buffer.slice(endIdx + thinkTagSuffix.length);
-        continue;
-      }
-
-      if (startIdx === -1) {
-        responsePart += state.buffer;
-        state.buffer = '';
-        break;
-      }
-
-      responsePart += state.buffer.slice(0, startIdx);
-      state.buffer = state.buffer.slice(startIdx + thinkTagPrefix.length);
-      state.inThink = true;
-    }
-
-    return { responsePart, thinkingPart };
-  };
-  
   const handleGenerate = useCallback(async () => {
     if (!selectedModel || !selectedStory || isGenerating) return;
 
@@ -351,6 +298,12 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
     const thinkTagPrefix = selectedModel.instructionTemplate.thinkTagPrefix || '<think>';
     const thinkTagSuffix = selectedModel.instructionTemplate.thinkTagSuffix || '</think>';
     const thinkState = { inThink: false, buffer: '' };
+    const responseFilter = createPrefillFilter(effectiveUseChatCompletion ? assistantBaseContent : '');
+    // The prompt builder trims thinking before sending it to the provider.
+    // Separate filters handle echoes in either channel, even if both are returned.
+    const thinkingPrefill = effectiveUseChatCompletion ? assistantBaseThinking.trim() : '';
+    const rawThinkingFilter = createPrefillFilter(thinkingPrefill);
+    const explicitThinkingFilter = createPrefillFilter(thinkingPrefill);
     let generatedResponse = '';
     let generatedThinking = '';
 
@@ -384,11 +337,9 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
         }
         // Split raw text into response vs reasoning, then merge in explicit reasoning field if provided.
         const parsed = splitStreamedContent(data.text, thinkState, thinkTagPrefix, thinkTagSuffix);
-        generatedResponse += parsed.responsePart;
-        generatedThinking += parsed.thinkingPart;
-        if (data.reasoning) {
-          generatedThinking += data.reasoning;
-        }
+        generatedResponse += responseFilter.push(parsed.responsePart);
+        generatedThinking += rawThinkingFilter.push(parsed.thinkingPart);
+        generatedThinking += explicitThinkingFilter.push(data.reasoning);
 
         charCount = `${generatedResponse} ${generatedThinking}`.length;
         
@@ -441,26 +392,26 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
         stopGeneration();
       },
       onComplete: () => {
-        if (thinkState.buffer.length > 0) {
-          if (thinkState.inThink) {
-            generatedThinking += thinkState.buffer;
-          } else {
-            generatedResponse += thinkState.buffer;
-          }
-          thinkState.buffer = '';
-          workingSections = workingSections.map((section, index) =>
-            index === assistantIndex
-              ? {
-                  ...section,
-                  content: `${assistantBaseContent}${generatedResponse}`,
-                  thinkingContent: `${assistantBaseThinking}${generatedThinking}`,
-                }
-              : section
-          );
-          updateStory(selectedStory.id, {
-            sections: workingSections,
-          });
+        if (thinkState.inThink) {
+          generatedThinking += rawThinkingFilter.push(thinkState.buffer);
+        } else {
+          generatedResponse += responseFilter.push(thinkState.buffer);
         }
+        thinkState.buffer = '';
+        generatedResponse += responseFilter.finish();
+        generatedThinking += rawThinkingFilter.finish() + explicitThinkingFilter.finish();
+        workingSections = workingSections.map((section, index) =>
+          index === assistantIndex
+            ? {
+                ...section,
+                content: `${assistantBaseContent}${generatedResponse}`,
+                thinkingContent: `${assistantBaseThinking}${generatedThinking}`,
+              }
+            : section
+        );
+        updateStory(selectedStory.id, {
+          sections: workingSections,
+        });
         applyWritingPlanFromStoryResponse(selectedStory.id, `${assistantBaseContent}${generatedResponse}`);
         stopGeneration();
       },
@@ -476,7 +427,9 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
           samplingParams,
           callbacks,
           abortController.signal,
-          { disableThinking }
+          {
+            disableThinking,
+          }
         );
       } else {
         const generationPrompt = storySectionsToGenerationPrompt(generationSections, {
