@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { subscribeWithSelector } from 'zustand/middleware';
 import { v4 as uuidv4 } from 'uuid';
-import type { ModelConfig, InstructionTemplate, SamplingParams, ResponseMetadata } from '../types';
+import type { ModelConfig, InstructionTemplate, SamplingParams, ResponseMetadata, StorySection } from '../types';
 import { DEFAULT_SAMPLING_PARAMS } from '../types';
 import { fetchData, saveData } from '../services/apiService';
 
@@ -193,8 +193,12 @@ interface GenerationState {
   isGenerating: boolean;
   responseMetadata: ResponseMetadata | null;
   abortController: AbortController | null;
+  generationUndo: { storyId: string; sections: StorySection[] } | null;
+  generationUndoReady: boolean;
   
-  startGeneration: () => AbortController;
+  startGeneration: (snapshot?: { storyId: string; sections: StorySection[] }) => AbortController;
+  markGenerationChanged: () => void;
+  consumeGenerationUndo: () => { storyId: string; sections: StorySection[] } | null;
   stopGeneration: () => void;
   setResponseMetadata: (metadata: Partial<ResponseMetadata>) => void;
   clearResponseMetadata: () => void;
@@ -204,12 +208,16 @@ export const useGenerationStore = create<GenerationState>()((set, get) => ({
   isGenerating: false,
   responseMetadata: null,
   abortController: null,
+  generationUndo: null,
+  generationUndoReady: false,
   
-  startGeneration: () => {
+  startGeneration: (snapshot) => {
     const controller = new AbortController();
     set({
       isGenerating: true,
       abortController: controller,
+      generationUndo: snapshot ? { storyId: snapshot.storyId, sections: snapshot.sections.map((section) => ({ ...section })) } : null,
+      generationUndoReady: false,
       responseMetadata: {
         id: '',
         provider: '',
@@ -227,6 +235,17 @@ export const useGenerationStore = create<GenerationState>()((set, get) => ({
       },
     });
     return controller;
+  },
+
+  markGenerationChanged: () => {
+    set({ generationUndoReady: true });
+  },
+
+  consumeGenerationUndo: () => {
+    const state = get();
+    if (!state.generationUndo || !state.generationUndoReady) return null;
+    set({ generationUndo: null, generationUndoReady: false });
+    return state.generationUndo;
   },
   
   stopGeneration: () => {

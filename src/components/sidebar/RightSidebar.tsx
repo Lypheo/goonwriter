@@ -52,7 +52,7 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
     updateModel,
   } = useModelStore();
   
-  const { isGenerating, startGeneration, stopGeneration, setResponseMetadata, responseMetadata } = useGenerationStore();
+  const { isGenerating, startGeneration, markGenerationChanged, stopGeneration, setResponseMetadata, responseMetadata } = useGenerationStore();
   const { stories, updateStory, applyWritingPlanFromStoryResponse } = useDataStore();
   const { selectedStoryId } = useAppStore();
   
@@ -307,10 +307,6 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
     let generatedResponse = '';
     let generatedThinking = '';
 
-    updateStory(selectedStory.id, {
-      sections: workingSections,
-    });
-
     const generationSections = resolveSectionsForGeneration({ ...selectedStory, sections: workingSections }, stories);
 
     let chatMessages: { role: 'system' | 'user' | 'assistant'; content: string }[] | null = null;
@@ -322,7 +318,14 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
       }
     }
     
-    const abortController = startGeneration();
+    updateStory(selectedStory.id, {
+      sections: workingSections,
+    });
+
+    const abortController = startGeneration({
+      storyId: selectedStory.id,
+      sections: selectedStory.sections || [],
+    });
     let charCount = 0;
     const startTime = Date.now();
     let firstChunkAt: number | null = null;
@@ -340,6 +343,10 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
         generatedResponse += responseFilter.push(parsed.responsePart);
         generatedThinking += rawThinkingFilter.push(parsed.thinkingPart);
         generatedThinking += explicitThinkingFilter.push(data.reasoning);
+
+        if (generatedResponse || generatedThinking) {
+          markGenerationChanged();
+        }
 
         charCount = `${generatedResponse} ${generatedThinking}`.length;
         
@@ -400,6 +407,9 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
         thinkState.buffer = '';
         generatedResponse += responseFilter.finish();
         generatedThinking += rawThinkingFilter.finish() + explicitThinkingFilter.finish();
+        if (generatedResponse || generatedThinking) {
+          markGenerationChanged();
+        }
         workingSections = workingSections.map((section, index) =>
           index === assistantIndex
             ? {
@@ -451,7 +461,7 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
       });
       stopGeneration();
     }
-  }, [selectedModel, selectedStory, stories, isGenerating, samplingParams, disableThinking, effectiveUseChatCompletion, startGeneration, stopGeneration, setResponseMetadata, updateStory, applyWritingPlanFromStoryResponse]);
+  }, [selectedModel, selectedStory, stories, isGenerating, samplingParams, disableThinking, effectiveUseChatCompletion, markGenerationChanged, startGeneration, stopGeneration, setResponseMetadata, updateStory, applyWritingPlanFromStoryResponse]);
   
   // Ctrl+Enter hotkey for generate/stop
   const handleStop = useCallback(() => {

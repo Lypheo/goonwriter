@@ -269,7 +269,7 @@ export function StoryEditor({
 }: StoryEditorProps = {}) {
   const { stories, updateStory, updateWritingPlanFromVariableEdit } = useDataStore();
   const { selectedStoryId, setSelectedStory, userCommandTemplate, setUserCommandTemplate } = useAppStore();
-  const { isGenerating } = useGenerationStore();
+  const { isGenerating, generationUndo, generationUndoReady, consumeGenerationUndo } = useGenerationStore();
 
   const selectedStory = stories.find((s) => s.id === selectedStoryId);
   const isChapterChild = !!selectedStory?.parentStoryId;
@@ -655,7 +655,7 @@ export function StoryEditor({
     return null;
   }, [activeSectionId, sections, historyTick]);
 
-  const canUndo = !!activeEditor?.can().undo();
+  const canUndo = !!(generationUndo && generationUndoReady) || !!activeEditor?.can().undo();
   const canRedo = !!activeEditor?.can().redo();
 
   const normalizedActiveSectionId = activeSectionId?.endsWith(':think')
@@ -1252,6 +1252,14 @@ export function StoryEditor({
           <div className="flex items-center gap-1 ml-1 shrink-0">
             <button
               onClick={() => {
+                const generationSnapshot = consumeGenerationUndo();
+                if (generationSnapshot) {
+                  updateStory(generationSnapshot.storyId, {
+                    sections: generationSnapshot.sections,
+                  });
+                  setHistoryTick((t) => t + 1);
+                  return;
+                }
                 if (!activeEditor) return;
                 activeEditor.chain().focus().undo().run();
                 setHistoryTick((t) => t + 1);
