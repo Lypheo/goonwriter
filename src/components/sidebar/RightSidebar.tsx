@@ -614,6 +614,21 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
 
   const normalizeProviderName = (value: string): string => value.trim().toLowerCase();
 
+  const getProviderTag = (provider: OpenRouterProviderInfo): string =>
+    provider.tag?.trim() || getProviderName(provider);
+
+  const getProviderVariantLabel = (provider: OpenRouterProviderInfo, providers: OpenRouterProviderInfo[]): string => {
+    const providerName = getProviderName(provider);
+    const variants = providers.filter(
+      (candidate) => normalizeProviderName(getProviderName(candidate)) === normalizeProviderName(providerName)
+    );
+    if (variants.length <= 1) return providerName;
+
+    const tag = getProviderTag(provider);
+    const suffix = tag.slice(tag.indexOf('/') + 1);
+    return suffix ? `${providerName} · ${suffix}` : providerName;
+  };
+
   const getProviderQuantization = (provider: OpenRouterProviderInfo): string | null =>
     provider.quantization || null;
 
@@ -647,18 +662,19 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
       });
   }, [selectedModel, selectedModelProviders, isOpenRouterModel, bannedProviderSet]);
 
-  const selectedProviderLabel = !isOpenRouterModel
-    ? 'Auto (provider selection unavailable)'
-    : selectedProviderKey === 'auto'
-      ? 'Auto (OpenRouter decides)'
-      : selectedProviderKey;
-
   const normalizedSelectedProviderKey = selectedProviderKey === 'auto'
     ? 'auto'
     : normalizeProviderName(selectedProviderKey);
   const selectedProviderInfo = selectedProviderKey !== 'auto'
-    ? availableProviders.find((provider) => normalizeProviderName(getProviderName(provider)) === normalizedSelectedProviderKey)
+    ? availableProviders.find((provider) => normalizeProviderName(getProviderTag(provider)) === normalizedSelectedProviderKey)
     : undefined;
+  const selectedProviderLabel = !isOpenRouterModel
+    ? 'Auto (provider selection unavailable)'
+    : selectedProviderKey === 'auto'
+      ? 'Auto (OpenRouter decides)'
+      : selectedProviderInfo
+        ? getProviderVariantLabel(selectedProviderInfo, availableProviders)
+        : selectedProviderKey;
   const selectedProviderPricingLabel = selectedProviderInfo ? formatProviderPricing(selectedProviderInfo) : null;
   const selectedProviderQuantization = selectedProviderInfo ? getProviderQuantization(selectedProviderInfo) : null;
   const selectedProviderLatencyLabel = typeof selectedProviderInfo?.latency_last_30m?.p50 === 'number' ? `${selectedProviderInfo.latency_last_30m.p50.toFixed(0)}ms` : null;
@@ -678,10 +694,17 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
     if (!isOpenRouterModel) return;
     if (!hasLoadedProviderData) return;
 
-    const isStillAvailable = availableProviders.some(
-      (provider) => normalizeProviderName(getProviderName(provider)) === normalizeProviderName(selectedModel.selectedProvider)
+    const selectedTag = availableProviders.find(
+      (provider) => normalizeProviderName(getProviderTag(provider)) === normalizeProviderName(selectedModel.selectedProvider || '')
+    )?.tag;
+    if (selectedTag) return;
+
+    const legacyMatches = availableProviders.filter(
+      (provider) => normalizeProviderName(getProviderName(provider)) === normalizeProviderName(selectedModel.selectedProvider || '')
     );
-    if (!isStillAvailable) {
+    if (legacyMatches.length === 1) {
+      updateModel(selectedModel.id, { selectedProvider: getProviderTag(legacyMatches[0]) });
+    } else {
       updateModel(selectedModel.id, { selectedProvider: null });
     }
   }, [availableProviders, hasLoadedProviderData, isOpenRouterModel, selectedModel, updateModel]);
@@ -854,26 +877,27 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
 
                   {availableProviders.map((provider) => {
                     const providerName = getProviderName(provider);
+                    const providerTag = getProviderTag(provider);
                     const quantization = getProviderQuantization(provider) || '-';
                     const latency = provider.latency_last_30m?.p50;
                     const throughput = provider.throughput_last_30m?.p50;
                     const latencyLabel = typeof latency === 'number' ? `${latency.toFixed(0)}ms` : '-';
                     const throughputLabel = typeof throughput === 'number' ? `${throughput.toFixed(1)} t/s` : '-';
                     const isSelected = normalizedSelectedProviderKey !== 'auto'
-                      && normalizeProviderName(providerName) === normalizedSelectedProviderKey;
+                      && normalizeProviderName(providerTag) === normalizedSelectedProviderKey;
                     return (
                       <button
                         key={providerName}
                         type="button"
                         onClick={() => {
                           if (!selectedModel) return;
-                          updateModel(selectedModel.id, { selectedProvider: providerName });
+                          updateModel(selectedModel.id, { selectedProvider: providerTag });
                           setIsProviderDropdownOpen(false);
                         }}
                         className={`w-full px-3 py-2 text-left hover:bg-gray-50 border-b border-gray-100 last:border-b-0 flex flex-col gap-1.5 ${isSelected ? 'bg-blue-50/50' : ''}`}
                       >
                         <div className="flex items-center justify-between w-full">
-                          <div className={`text-sm font-medium truncate ${isSelected ? 'text-blue-700' : 'text-gray-700'}`}>{providerName}</div>
+                          <div className={`text-sm font-medium truncate ${isSelected ? 'text-blue-700' : 'text-gray-700'}`}>{getProviderVariantLabel(provider, availableProviders)}</div>
                           {quantization !== '-' && (
                             <span className="shrink-0 ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-[9px] text-gray-600 font-mono tracking-tight uppercase border border-gray-200">{quantization}</span>
                           )}

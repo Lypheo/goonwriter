@@ -19,6 +19,7 @@ interface OpenRouterPercentiles {
 
 export interface OpenRouterProviderInfo {
   provider_name?: string;
+  tag?: string;
   pricing?: { prompt?: number | null; completion?: number | null };
   quantization?: string | null;
   latency_last_30m?: OpenRouterPercentiles | null;
@@ -27,6 +28,7 @@ export interface OpenRouterProviderInfo {
 
 interface OpenRouterEndpoint {
   provider_name: string;
+  tag?: string;
   pricing: OpenRouterEndpointPricing;
   quantization?: string | null;
   latency_last_30m?: OpenRouterPercentiles | null;
@@ -253,6 +255,7 @@ export async function fetchOpenRouterModelInfo(
     const endpoints = await fetchOpenRouterEndpoints(token, modelId);
     const providers = endpoints.map((endpoint) => ({
       provider_name: endpoint.provider_name,
+      tag: endpoint.tag,
       quantization: endpoint.quantization ?? null,
       latency_last_30m: endpoint.latency_last_30m ?? null,
       throughput_last_30m: endpoint.throughput_last_30m ?? null,
