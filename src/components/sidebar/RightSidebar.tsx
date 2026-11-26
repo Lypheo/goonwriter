@@ -59,6 +59,7 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   
   const [showModelDialog, setShowModelDialog] = useState(false);
   const [showCompletionDialog, setShowCompletionDialog] = useState(false);
+  const [isCompletionPanelCollapsed, setIsCompletionPanelCollapsed] = useState(false);
   const [showRawPromptModal, setShowRawPromptModal] = useState(false);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [exportStatus, setExportStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
@@ -1063,10 +1064,31 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
         <SamplingParams />
       </div>
       
+      {/* Response Metadata */}
+      <div className="flex-1 overflow-y-auto">
+        <ResponseMetadata />
+      </div>
+
       {/* Sentence Completion */}
       <div className="p-3 border-b border-gray-200">
-        <div className="flex items-center justify-between mb-1">
-          <label className="text-sm font-medium text-gray-700">Sentence Completion</label>
+        <div className="flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => setIsCompletionPanelCollapsed((collapsed) => !collapsed)}
+            className="flex items-center gap-1 text-sm font-medium text-gray-700"
+            aria-expanded={!isCompletionPanelCollapsed}
+            aria-controls="sentence-completion-content"
+          >
+            <svg
+              className={`w-4 h-4 transition-transform ${isCompletionPanelCollapsed ? '-rotate-90' : ''}`}
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+            </svg>
+            <span>Sentence Completion</span>
+          </button>
           <button
             onClick={() => setShowCompletionDialog(true)}
             className="p-1 text-gray-500 hover:text-gray-700 rounded hover:bg-gray-100"
@@ -1075,49 +1097,48 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
             <SettingsIcon />
           </button>
         </div>
-        {completionModels.length === 0 ? (
-          <p className="text-xs text-gray-500">
-            No models configured.{' '}
-            <button
-              className="text-blue-600 hover:underline"
-              onClick={() => setShowCompletionDialog(true)}
-            >
-              Add one
-            </button>
-          </p>
-        ) : (
-          <>
-            <div className="max-h-64 overflow-y-auto space-y-0.5">
-              {completionModels.map((m) => (
+        {!isCompletionPanelCollapsed && (
+          <div id="sentence-completion-content" className="mt-1">
+            {completionModels.length === 0 ? (
+              <p className="text-xs text-gray-500">
+                No models configured.{' '}
                 <button
-                  key={m.id}
-                  onClick={() => updateCompletionModel(m.id, { enabled: !m.enabled })}
-                  className={`w-full flex items-center gap-2 px-2 py-1 rounded text-xs transition-colors text-left ${
-                    m.enabled
-                      ? 'bg-blue-50 text-blue-800 hover:bg-blue-100'
-                      : 'text-gray-500 hover:bg-gray-100'
-                  }`}
-                  title={`Click to ${m.enabled ? 'disable' : 'enable'} - ${m.modelId || 'no model ID'}`}
+                  className="text-blue-600 hover:underline"
+                  onClick={() => setShowCompletionDialog(true)}
                 >
-                  <span
-                    className={`w-2 h-2 rounded-full flex-shrink-0 ${
-                      m.enabled ? 'bg-green-400' : 'bg-gray-300'
-                    }`}
-                  />
-                  <span className="truncate">{m.name}</span>
+                  Add one
                 </button>
-              ))}
-            </div>
-            {enabledCompletionCount > 0 && (
-              <p className="text-[10px] text-gray-400 mt-1">Press Tab in editor to complete</p>
+              </p>
+            ) : (
+              <>
+                <div className="max-h-64 overflow-y-auto space-y-0.5">
+                  {completionModels.map((m) => (
+                    <button
+                      key={m.id}
+                      onClick={() => updateCompletionModel(m.id, { enabled: !m.enabled })}
+                      className={`w-full flex items-center gap-2 px-2 py-1 rounded text-xs transition-colors text-left ${
+                        m.enabled
+                          ? 'bg-blue-50 text-blue-800 hover:bg-blue-100'
+                          : 'text-gray-500 hover:bg-gray-100'
+                      }`}
+                      title={`Click to ${m.enabled ? 'disable' : 'enable'} - ${m.modelId || 'no model ID'}`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                          m.enabled ? 'bg-green-400' : 'bg-gray-300'
+                        }`}
+                      />
+                      <span className="truncate">{m.name}</span>
+                    </button>
+                  ))}
+                </div>
+                {enabledCompletionCount > 0 && (
+                  <p className="text-[10px] text-gray-400 mt-1">Press Tab in editor to complete</p>
+                )}
+              </>
             )}
-          </>
+          </div>
         )}
-      </div>
-      
-      {/* Response Metadata */}
-      <div className="flex-1 overflow-y-auto">
-        <ResponseMetadata />
       </div>
       
       {/* Model Config Dialog */}

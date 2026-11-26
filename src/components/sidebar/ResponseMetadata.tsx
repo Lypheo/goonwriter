@@ -97,15 +97,6 @@ export function ResponseMetadata() {
           </div>
         )}
         
-        {responseMetadata.model && (
-          <div className="flex justify-between">
-            <span className="text-gray-500">Model:</span>
-            <span className="font-medium truncate ml-2" title={responseMetadata.model}>
-              {responseMetadata.model.split('/').pop()}
-            </span>
-          </div>
-        )}
-        
         {/* Finish Reason - always show if available */}
         {responseMetadata.finishReason && (
           <div className="flex justify-between">
