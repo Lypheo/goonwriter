@@ -76,6 +76,7 @@ export interface ModelConfig {
   instructionTemplate: InstructionTemplate;
   selectedProvider?: string | null;
   chatCompletionByProvider?: Record<string, boolean>;
+  lastGeneratedAt?: number;
   createdAt: number;
   updatedAt: number;
 }

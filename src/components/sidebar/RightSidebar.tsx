@@ -50,6 +50,7 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
     samplingParams,
     setSamplingParams,
     updateModel,
+    markModelGenerated,
   } = useModelStore();
   
   const { isGenerating, startGeneration, markGenerationChanged, stopGeneration, setResponseMetadata, responseMetadata } = useGenerationStore();
@@ -326,6 +327,7 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
       storyId: selectedStory.id,
       sections: selectedStory.sections || [],
     });
+    markModelGenerated(selectedModel.id);
     let charCount = 0;
     const startTime = Date.now();
     let firstChunkAt: number | null = null;
@@ -461,7 +463,7 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
       });
       stopGeneration();
     }
-  }, [selectedModel, selectedStory, stories, isGenerating, samplingParams, disableThinking, effectiveUseChatCompletion, markGenerationChanged, startGeneration, stopGeneration, setResponseMetadata, updateStory, applyWritingPlanFromStoryResponse]);
+  }, [selectedModel, selectedStory, stories, isGenerating, samplingParams, disableThinking, effectiveUseChatCompletion, markGenerationChanged, startGeneration, stopGeneration, setResponseMetadata, updateStory, applyWritingPlanFromStoryResponse, markModelGenerated]);
   
   // Ctrl+Enter hotkey for generate/stop
   const handleStop = useCallback(() => {
@@ -582,20 +584,9 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   }, [selectedModel, selectedProviderKey]);
 
   const sortedModels = [...enabledModels].sort((left, right) => {
-    const leftPromptPrice = openRouterPricingByModelId[left.id]?.prompt;
-    const rightPromptPrice = openRouterPricingByModelId[right.id]?.prompt;
-    const leftHasPrice = typeof leftPromptPrice === 'number';
-    const rightHasPrice = typeof rightPromptPrice === 'number';
-
-    if (leftHasPrice && rightHasPrice) {
-      if (leftPromptPrice !== rightPromptPrice) {
-        return leftPromptPrice - rightPromptPrice;
-      }
-      return left.name.localeCompare(right.name, undefined, { sensitivity: 'base' });
-    }
-
-    if (leftHasPrice) return -1;
-    if (rightHasPrice) return 1;
+    const lastGeneratedDifference =
+      (right.lastGeneratedAt ?? 0) - (left.lastGeneratedAt ?? 0);
+    if (lastGeneratedDifference !== 0) return lastGeneratedDifference;
 
     return left.name.localeCompare(right.name, undefined, { sensitivity: 'base' });
   });

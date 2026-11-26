@@ -37,6 +37,7 @@ interface ModelState {
   // Selection
   setSelectedModel: (id: string | null) => void;
   getSelectedModel: () => ModelConfig | null;
+  markModelGenerated: (id: string) => void;
   
   // Sampling params
   setSamplingParams: (params: Partial<SamplingParams>) => void;
@@ -167,6 +168,16 @@ export const useModelStore = create<ModelState>()(
       getSelectedModel: () => {
         const state = get();
         return state.models.find((m) => m.id === state.selectedModelId) || null;
+      },
+
+      markModelGenerated: (id) => {
+        set((state) => {
+          const newModels = state.models.map((model) =>
+            model.id === id ? { ...model, lastGeneratedAt: Date.now() } : model
+          );
+          debouncedSaveModels(newModels);
+          return { models: newModels };
+        });
       },
       
       setSamplingParams: (params) => {
