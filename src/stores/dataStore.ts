@@ -335,6 +335,9 @@ export const useDataStore = create<DataState>()(
         const duplicatedSections = story.sections?.map((section) => ({
           ...section,
           id: uuidv4(),
+          ...(section.authorship
+            ? { authorship: section.authorship.map((span) => ({ ...span })) }
+            : {}),
         })) || createInitialSections();
         const duplicated: Story = {
           ...story,

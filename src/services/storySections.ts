@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import type { Story, StorySection, ChatMessage } from '../types';
 import { SPECIAL_TOKENS } from '../types';
+import { normalizeAuthorshipSpans } from './authorship';
 
 interface GenerationPromptOptions {
   disableThinkingPrefill?: string;
@@ -56,13 +57,20 @@ export function createInitialSections(): StorySection[] {
 function ensureSectionsShape(sections: StorySection[]): StorySection[] {
   const normalized: StorySection[] = sections
     .filter((section) => section && (section.type === 'system' || section.type === 'user' || section.type === 'assistant'))
-    .map((section) => ({
-      id: section.id || uuidv4(),
-      type: section.type,
-      content: section.content || '',
-      thinkingContent: section.type === 'assistant' ? section.thinkingContent || '' : '',
-      collapsed: section.collapsed ?? false,
-    }));
+    .map((section) => {
+      const content = section.content || '';
+      const authorship = section.type === 'assistant'
+        ? normalizeAuthorshipSpans(section.authorship, content.length, content)
+        : [];
+      return {
+        id: section.id || uuidv4(),
+        type: section.type,
+        content,
+        thinkingContent: section.type === 'assistant' ? section.thinkingContent || '' : '',
+        ...(authorship.length > 0 ? { authorship } : {}),
+        collapsed: section.collapsed ?? false,
+      };
+    });
 
   if (normalized.length === 0) {
     return createInitialSections();

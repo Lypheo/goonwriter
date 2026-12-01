@@ -229,7 +229,17 @@ export const useGenerationStore = create<GenerationState>()((set, get) => ({
     set({
       isGenerating: true,
       abortController: controller,
-      generationUndo: snapshot ? { storyId: snapshot.storyId, sections: snapshot.sections.map((section) => ({ ...section })) } : null,
+      generationUndo: snapshot
+        ? {
+            storyId: snapshot.storyId,
+            sections: snapshot.sections.map((section) => ({
+              ...section,
+              ...(section.authorship
+                ? { authorship: section.authorship.map((span) => ({ ...span })) }
+                : {}),
+            })),
+          }
+        : null,
       generationUndoReady: false,
       responseMetadata: {
         id: '',

@@ -3,6 +3,7 @@ import { useModelStore, useGenerationStore, useDataStore, useAppStore, useComple
 import { replacePlaceholdersWithModelTokens, streamCompletion, streamChatCompletion } from '../../services/llmService';
 import { storySectionsToChatMessages, storySectionsToGenerationPrompt } from '../../services/storySections';
 import { createPrefillFilter, splitStreamedContent } from '../../services/streamedContent';
+import { appendAuthorshipSpan } from '../../services/authorship';
 import { createId } from '../../services/id';
 import { fetchOpenRouterModelInfo } from '../../services/apiService';
 import type { OpenRouterProviderInfo } from '../../services/apiService';
@@ -309,6 +310,8 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
     const assistantIndex = ensured.assistantIndex;
     const assistantBaseContent = workingSections[assistantIndex].content || '';
     const assistantBaseThinking = workingSections[assistantIndex].thinkingContent || '';
+    const assistantBaseAuthorship = workingSections[assistantIndex].authorship || [];
+    const generationModelId = selectedModel.modelId.trim() || selectedModel.id;
     const thinkTagPrefix = selectedModel.instructionTemplate.thinkTagPrefix || '<think>';
     const thinkTagSuffix = selectedModel.instructionTemplate.thinkTagSuffix || '</think>';
     const thinkState = { inThink: false, buffer: '' };
@@ -368,12 +371,22 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
         latestCompletionTokenEstimateRef.current = estimatedTokens;
         const tps = elapsedSeconds > 0 ? estimatedTokens / elapsedSeconds : 0;
         
+        const nextContent = `${assistantBaseContent}${generatedResponse}`;
+        const nextAuthorship = appendAuthorshipSpan(
+          assistantBaseAuthorship,
+          assistantBaseContent.length,
+          nextContent.length,
+          generationModelId,
+          nextContent
+        );
+
         workingSections = workingSections.map((section, index) =>
           index === assistantIndex
             ? {
                 ...section,
-                content: `${assistantBaseContent}${generatedResponse}`,
+                content: nextContent,
                 thinkingContent: `${assistantBaseThinking}${generatedThinking}`,
+                ...(nextAuthorship.length > 0 ? { authorship: nextAuthorship } : { authorship: undefined }),
               }
             : section
         );
@@ -423,12 +436,22 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
         if (generatedResponse || generatedThinking) {
           markGenerationChanged();
         }
+        const nextContent = `${assistantBaseContent}${generatedResponse}`;
+        const nextAuthorship = appendAuthorshipSpan(
+          assistantBaseAuthorship,
+          assistantBaseContent.length,
+          nextContent.length,
+          generationModelId,
+          nextContent
+        );
+
         workingSections = workingSections.map((section, index) =>
           index === assistantIndex
             ? {
                 ...section,
-                content: `${assistantBaseContent}${generatedResponse}`,
+                content: nextContent,
                 thinkingContent: `${assistantBaseThinking}${generatedThinking}`,
+                ...(nextAuthorship.length > 0 ? { authorship: nextAuthorship } : { authorship: undefined }),
               }
             : section
         );

@@ -27,11 +27,18 @@ export interface Story {
   updatedAt: number;
 }
 
+export interface AuthorshipSpan {
+  start: number;
+  end: number;
+  modelId: string;
+}
+
 export interface StorySection {
   id: string;
   type: 'system' | 'user' | 'assistant';
   content: string;
   thinkingContent?: string;
+  authorship?: AuthorshipSpan[];
   collapsed?: boolean;
 }
 

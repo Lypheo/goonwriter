@@ -7,12 +7,30 @@ import HardBreak from '@tiptap/extension-hard-break';
 import Placeholder from '@tiptap/extension-placeholder';
 import { UndoRedo } from '@tiptap/extensions';
 import type { Editor } from '@tiptap/core';
-import { useAppStore, useCompletionModelStore, useDataStore, useGenerationStore } from '../../stores';
-import type { ResolvedCompletionModelConfig, StorySection } from '../../types';
+import { useAppStore, useCompletionModelStore, useDataStore, useGenerationStore, useModelStore } from '../../stores';
+import type { AuthorshipSpan, ResolvedCompletionModelConfig, StorySection } from '../../types';
 import { streamSentenceCompletion } from '../../services/llmService';
 import { createId } from '../../services/id';
+import {
+  AUTHORSHIP_MARK_NAME,
+  AUTHORSHIP_PRESERVE_META,
+  areAuthorshipSpansEqual,
+  buildMarkedInsertionContent,
+  buildSectionDoc,
+  clipAuthorshipSpans,
+  extractContentAndAuthorship,
+  getModelColorIndex,
+  normalizeAuthorshipSpans,
+} from '../../services/authorship';
 import { CompletionPopup, type CompletionItem } from './CompletionPopup';
-import { StoryDecorations } from './extensions';
+import { AuthorshipMark, StoryDecorations } from './extensions';
+
+const SHOW_AUTHORSHIP_STORAGE_KEY = 'goonwriter:showAuthorshipHighlights';
+
+function readStoredShowAuthorship(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.localStorage.getItem(SHOW_AUTHORSHIP_STORAGE_KEY) === 'true';
+}
 
 function createSection(type: StorySection['type'], content = ''): StorySection {
   return {
@@ -32,25 +50,11 @@ function isCollapsibleSection(content: string): boolean {
   return /\r?\n/.test(content);
 }
 
-function textToHtml(text: string): string {
-  if (!text) return '<p></p>';
-  const paragraphs = text.split(/\n\n+/);
-  return paragraphs
-    .map((p) => {
-      const escaped = p
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-      const withBreaks = escaped.replace(/\n/g, '<br>');
-      return `<p>${withBreaks || '<br>'}</p>`;
-    })
-    .join('');
-}
-
 function SectionInlineEditor({
   sectionId,
   section,
   isGenerating,
+  trackAuthorship = false,
   onChange,
   onFocus,
   onBlur,
@@ -61,7 +65,8 @@ function SectionInlineEditor({
   sectionId: string;
   section: StorySection;
   isGenerating: boolean;
-  onChange: (content: string) => void;
+  trackAuthorship?: boolean;
+  onChange: (content: string, authorship?: AuthorshipSpan[]) => void;
   onFocus: () => void;
   onBlur?: (event: FocusEvent | null) => void;
   focusIndex?: number | null;
@@ -79,15 +84,21 @@ function SectionInlineEditor({
         placeholder: section.type === 'assistant' ? 'Assistant response appears here…' : `Write ${section.type} content…`,
       }),
       StoryDecorations,
+      ...(trackAuthorship ? [AuthorshipMark] : []),
     ],
-    content: textToHtml(section.content),
+    content: buildSectionDoc(section.content, trackAuthorship ? section.authorship : undefined),
     editable: !isGenerating,
     onFocus,
     onBlur: ({ event }) => {
       onBlur?.(event as FocusEvent);
     },
     onUpdate: ({ editor }) => {
-      onChange(editor.getText({ blockSeparator: '\n\n' }));
+      if (trackAuthorship) {
+        const extracted = extractContentAndAuthorship(editor.state.doc);
+        onChange(extracted.content, extracted.authorship);
+      } else {
+        onChange(editor.getText({ blockSeparator: '\n\n' }));
+      }
     },
     editorProps: {
       handleKeyDown: (_view, event) => {
@@ -112,11 +123,31 @@ function SectionInlineEditor({
 
   useEffect(() => {
     if (!editor) return;
+    if (trackAuthorship) {
+      const current = extractContentAndAuthorship(editor.state.doc);
+      const incomingAuthorship = normalizeAuthorshipSpans(
+        section.authorship,
+        section.content.length,
+        section.content
+      );
+      if (
+        current.content !== section.content ||
+        !areAuthorshipSpansEqual(current.authorship, incomingAuthorship)
+      ) {
+        editor
+          .chain()
+          .setMeta(AUTHORSHIP_PRESERVE_META, true)
+          .setContent(buildSectionDoc(section.content, incomingAuthorship), { emitUpdate: false })
+          .run();
+      }
+      return;
+    }
+
     const current = editor.getText({ blockSeparator: '\n\n' });
     if (current !== section.content) {
-      editor.commands.setContent(textToHtml(section.content));
+      editor.commands.setContent(buildSectionDoc(section.content), { emitUpdate: false });
     }
-  }, [editor, section.content]);
+  }, [editor, section.authorship, section.content, trackAuthorship]);
 
   useEffect(() => {
     if (!editor || focusIndex == null) return;
@@ -161,6 +192,11 @@ function SectionInlineEditor({
 
 function SectionCollapsedPreview({ section }: { section: StorySection }) {
   const firstLine = getFirstLine(section.content);
+  const trackAuthorship = section.type === 'assistant';
+  const firstLineAuthorship = useMemo(
+    () => (trackAuthorship ? clipAuthorshipSpans(section.authorship, 0, firstLine.length, firstLine) : []),
+    [firstLine, section.authorship, trackAuthorship]
+  );
 
   const editor = useEditor({
     extensions: [
@@ -169,18 +205,34 @@ function SectionCollapsedPreview({ section }: { section: StorySection }) {
       Text,
       HardBreak,
       StoryDecorations,
+      ...(trackAuthorship ? [AuthorshipMark] : []),
     ],
-    content: textToHtml(firstLine),
+    content: buildSectionDoc(firstLine, trackAuthorship ? firstLineAuthorship : undefined),
     editable: false,
   });
 
   useEffect(() => {
     if (!editor) return;
+    if (trackAuthorship) {
+      const current = extractContentAndAuthorship(editor.state.doc);
+      if (
+        current.content !== firstLine ||
+        !areAuthorshipSpansEqual(current.authorship, firstLineAuthorship)
+      ) {
+        editor
+          .chain()
+          .setMeta(AUTHORSHIP_PRESERVE_META, true)
+          .setContent(buildSectionDoc(firstLine, firstLineAuthorship), { emitUpdate: false })
+          .run();
+      }
+      return;
+    }
+
     const current = editor.getText({ blockSeparator: '\n\n' });
     if (current !== firstLine) {
-      editor.commands.setContent(textToHtml(firstLine));
+      editor.commands.setContent(buildSectionDoc(firstLine), { emitUpdate: false });
     }
-  }, [editor, firstLine]);
+  }, [editor, firstLine, firstLineAuthorship, trackAuthorship]);
 
   return (
     <EditorContent
@@ -217,6 +269,8 @@ export function StoryEditor({
 
   const [showTemplateEditor, setShowTemplateEditor] = useState(false);
   const [templateDraft, setTemplateDraft] = useState('');
+  const [showAuthorshipHighlights, setShowAuthorshipHighlights] = useState(() => readStoredShowAuthorship());
+  const [hoveredAuthorship, setHoveredAuthorship] = useState<{ modelId: string; x: number; y: number } | null>(null);
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
   const [scrollNavSectionId, setScrollNavSectionId] = useState<string | null>(null);
   const [pendingCaret, setPendingCaret] = useState<{ sectionId: string; index: number } | null>(null);
@@ -246,8 +300,23 @@ export function StoryEditor({
   const completionSelectedIndexRef = useRef(0);
   const completionEditorRef = useRef<Editor | null>(null);
 
+  const models = useModelStore((s) => s.models);
+  const completionModels = useCompletionModelStore((s) => s.models);
   const getEnabledCompletionModels = useCompletionModelStore((s) => s.getEnabledModels);
   const accumulateCompletionCost = useCompletionModelStore((s) => s.accumulateCost);
+
+  const resolveModelName = useCallback((modelId: string) => {
+    const mainModel = models.find((m) => m.modelId === modelId || m.id === modelId);
+    if (mainModel) return mainModel.name;
+    const completionModel = completionModels.find((m) => m.modelId === modelId || m.id === modelId);
+    if (completionModel) return completionModel.name;
+    return modelId;
+  }, [completionModels, models]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(SHOW_AUTHORSHIP_STORAGE_KEY, String(showAuthorshipHighlights));
+  }, [showAuthorshipHighlights]);
 
   const sections = useMemo(() => selectedStory?.sections || [], [selectedStory?.sections]);
 
@@ -285,7 +354,8 @@ export function StoryEditor({
       const unchanged =
         nextSection.content === section.content &&
         nextSection.thinkingContent === section.thinkingContent &&
-        nextSection.collapsed === section.collapsed;
+        nextSection.collapsed === section.collapsed &&
+        areAuthorshipSpansEqual(nextSection.authorship, section.authorship);
 
       if (unchanged) {
         return section;
@@ -312,10 +382,12 @@ export function StoryEditor({
     const nextContent = merged.content ?? currentSection.content;
     const nextThinkingContent = merged.thinkingContent ?? currentSection.thinkingContent;
     const nextCollapsed = merged.collapsed ?? currentSection.collapsed;
+    const nextAuthorship = 'authorship' in merged ? merged.authorship : currentSection.authorship;
     const unchanged =
       nextContent === currentSection.content &&
       nextThinkingContent === currentSection.thinkingContent &&
-      nextCollapsed === currentSection.collapsed;
+      nextCollapsed === currentSection.collapsed &&
+      areAuthorshipSpansEqual(nextAuthorship, currentSection.authorship);
 
     if (unchanged) {
       pendingSectionUpdatesRef.current.delete(sectionId);
@@ -845,8 +917,18 @@ export function StoryEditor({
     if (!item || !item.text || !editor) return;
 
     cancelCompletions();
-    editor.chain().focus().insertContent(item.text).run();
-  }, [cancelCompletions]);
+    if (editor.schema.marks[AUTHORSHIP_MARK_NAME]) {
+      const apiModelId = completionModels.find((m) => m.id === item.modelId)?.modelId?.trim() || item.modelId;
+      editor
+        .chain()
+        .focus()
+        .setMeta(AUTHORSHIP_PRESERVE_META, true)
+        .insertContent(buildMarkedInsertionContent(item.text, apiModelId))
+        .run();
+    } else {
+      editor.chain().focus().insertContent(item.text).run();
+    }
+  }, [cancelCompletions, completionModels]);
 
   const startCompletionRequests = useCallback((editor: Editor) => {
     if (isGenerating) return;
@@ -1195,6 +1277,28 @@ export function StoryEditor({
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
               </svg>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAuthorshipHighlights((prev) => {
+                  const next = !prev;
+                  if (!next) setHoveredAuthorship(null);
+                  return next;
+                });
+              }}
+              className={`inline-flex items-center gap-1 px-2 py-1 text-xs rounded border transition-colors ${
+                showAuthorshipHighlights
+                  ? 'border-blue-300 bg-blue-50 text-blue-700 font-medium'
+                  : 'border-gray-300 text-gray-600 hover:bg-gray-100'
+              }`}
+              title={showAuthorshipHighlights ? 'Hide authorship highlights' : 'Highlight LLM-authored text'}
+              aria-pressed={showAuthorshipHighlights}
+            >
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+              </svg>
+              <span>Authorship</span>
+            </button>
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -1224,7 +1328,27 @@ export function StoryEditor({
       </div>
 
       <div className="flex-1 min-h-0 relative">
-        <div ref={scrollContainerRef} className="h-full min-h-0 overflow-y-auto story-scroll-container">
+        <div
+          ref={scrollContainerRef}
+          className={`h-full min-h-0 overflow-y-auto story-scroll-container${showAuthorshipHighlights ? ' authorship-highlights-active' : ''}`}
+          onMouseMove={(event) => {
+            if (!showAuthorshipHighlights) return;
+            const target = event.target as HTMLElement | null;
+            const span = target?.closest<HTMLElement>('[data-authorship-model]');
+            const modelId = span?.getAttribute('data-authorship-model');
+            if (modelId) {
+              setHoveredAuthorship({ modelId, x: event.clientX, y: event.clientY });
+            } else if (hoveredAuthorship) {
+              setHoveredAuthorship(null);
+            }
+          }}
+          onMouseLeave={() => {
+            if (hoveredAuthorship) setHoveredAuthorship(null);
+          }}
+          onScroll={() => {
+            if (hoveredAuthorship) setHoveredAuthorship(null);
+          }}
+        >
           <CompletionPopup
             items={completionItems}
             position={completionPosition}
@@ -1232,6 +1356,22 @@ export function StoryEditor({
             onSelect={acceptCompletion}
             visible={completionVisible}
           />
+
+          {showAuthorshipHighlights && hoveredAuthorship && (
+            <div
+              className="authorship-tooltip"
+              style={{
+                left: `${hoveredAuthorship.x}px`,
+                top: `${hoveredAuthorship.y - 12}px`,
+              }}
+            >
+              <span
+                className="authorship-tooltip-dot"
+                data-authorship-color={getModelColorIndex(hoveredAuthorship.modelId)}
+              />
+              <span>{resolveModelName(hoveredAuthorship.modelId)}</span>
+            </div>
+          )}
 
           <div className="max-w-4xl mx-auto px-6 py-4 pr-20 space-y-3">
             {sections.map((section) => (
@@ -1393,6 +1533,7 @@ export function StoryEditor({
                     sectionId={section.id}
                     section={section}
                     isGenerating={isGenerating}
+                    trackAuthorship={section.type === 'assistant'}
                     onFocus={() => {
                       setActiveSectionId(section.id);
                       setHistoryTick((t) => t + 1);
@@ -1401,7 +1542,16 @@ export function StoryEditor({
                       }
                     }}
                     onBlur={handleEditorBlur}
-                    onChange={(content) => scheduleSectionTextUpdate(section.id, { content })}
+                    onChange={(content, authorship) => {
+                      if (section.type === 'assistant') {
+                        scheduleSectionTextUpdate(section.id, {
+                          content,
+                          authorship: authorship && authorship.length > 0 ? authorship : undefined,
+                        });
+                      } else {
+                        scheduleSectionTextUpdate(section.id, { content });
+                      }
+                    }}
                     focusIndex={pendingCaret?.sectionId === section.id ? pendingCaret.index : null}
                     onEditorReady={handleEditorReady}
                     onKeyDown={handleCompletionKeyDown}
