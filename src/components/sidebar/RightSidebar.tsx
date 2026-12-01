@@ -59,7 +59,7 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   
   const [showModelDialog, setShowModelDialog] = useState(false);
   const [showCompletionDialog, setShowCompletionDialog] = useState(false);
-  const [isCompletionPanelCollapsed, setIsCompletionPanelCollapsed] = useState(false);
+  const [isCompletionPanelCollapsed, setIsCompletionPanelCollapsed] = useState(true);
   const [showRawPromptModal, setShowRawPromptModal] = useState(false);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [exportStatus, setExportStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
