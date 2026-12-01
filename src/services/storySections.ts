@@ -2,18 +2,6 @@ import { v4 as uuidv4 } from 'uuid';
 import type { Story, StorySection, ChatMessage } from '../types';
 import { SPECIAL_TOKENS } from '../types';
 
-export const DEFAULT_CHILD_PROMPT_TEMPLATE = [
-  'Write Chapter [[current_chapter_number]] of the story.',
-  '',
-  'Use this chapter outline:',
-  '[[current_chapter_outline]]',
-  '',
-  'Story so far:',
-  '[[story_so_far]]',
-].join('\n');
-
-export const DEFAULT_CHILD_RESPONSE_TEMPLATE = '';
-
 interface GenerationPromptOptions {
   disableThinkingPrefill?: string;
   disableThinking?: boolean;
@@ -154,22 +142,17 @@ export function deriveFlatStoryContent(sections: StorySection[]): string {
 }
 
 export function normalizeStory(story: Story): Story {
-  const { content: _legacyContent, ...rest } = story as Story & { content?: string };
   const sections = story.sections?.length ? ensureSectionsShape(story.sections) : createInitialSections();
 
   return {
-    ...rest,
+    id: story.id,
+    collectionId: story.collectionId,
+    name: story.name,
     sections,
-    parentStoryId: story.parentStoryId ?? null,
-    chapterNumber: story.chapterNumber ?? null,
-    chapterTitle: story.chapterTitle || '',
-    writingPlan: story.writingPlan ?? null,
-    promptPlaceholders: (story.promptPlaceholders || []).map((placeholder) => ({
-      ...placeholder,
-      collapsed: placeholder.collapsed ?? false,
-      editorHeight: placeholder.editorHeight ?? 96,
-    })),
-    childPromptTemplate: story.childPromptTemplate ?? DEFAULT_CHILD_PROMPT_TEMPLATE,
-    childResponseTemplate: story.childResponseTemplate ?? DEFAULT_CHILD_RESPONSE_TEMPLATE,
+    ...(story.originalStoryId !== undefined ? { originalStoryId: story.originalStoryId } : {}),
+    totalCost: story.totalCost ?? 0,
+    totalTokens: story.totalTokens ?? 0,
+    createdAt: story.createdAt,
+    updatedAt: story.updatedAt,
   };
 }

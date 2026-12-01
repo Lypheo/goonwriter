@@ -3,7 +3,6 @@ import { useModelStore, useGenerationStore, useDataStore, useAppStore, useComple
 import { replacePlaceholdersWithModelTokens, streamCompletion, streamChatCompletion } from '../../services/llmService';
 import { storySectionsToChatMessages, storySectionsToGenerationPrompt } from '../../services/storySections';
 import { createPrefillFilter, splitStreamedContent } from '../../services/streamedContent';
-import { resolveSectionsForGeneration } from '../../services/promptEngineering';
 import { createId } from '../../services/id';
 import { fetchOpenRouterModelInfo } from '../../services/apiService';
 import type { OpenRouterProviderInfo } from '../../services/apiService';
@@ -54,7 +53,7 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   } = useModelStore();
   
   const { isGenerating, startGeneration, markGenerationChanged, stopGeneration, setResponseMetadata, responseMetadata } = useGenerationStore();
-  const { stories, updateStory, applyWritingPlanFromStoryResponse } = useDataStore();
+  const { stories, updateStory } = useDataStore();
   const { selectedStoryId } = useAppStore();
   
   const [showModelDialog, setShowModelDialog] = useState(false);
@@ -322,11 +321,9 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
     let generatedResponse = '';
     let generatedThinking = '';
 
-    const generationSections = resolveSectionsForGeneration({ ...selectedStory, sections: workingSections }, stories);
-
     let chatMessages: { role: 'system' | 'user' | 'assistant'; content: string }[] | null = null;
     if (effectiveUseChatCompletion) {
-      chatMessages = storySectionsToChatMessages(generationSections);
+      chatMessages = storySectionsToChatMessages(workingSections);
       if (!chatMessages.some((message) => message.role === 'user')) {
         alert('Cannot use chat format: at least one user section with content is required.');
         return;
@@ -438,7 +435,6 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
         updateStory(selectedStory.id, {
           sections: workingSections,
         });
-        applyWritingPlanFromStoryResponse(selectedStory.id, `${assistantBaseContent}${generatedResponse}`);
         stopGeneration();
       },
     };
@@ -458,7 +454,7 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
           }
         );
       } else {
-        const generationPrompt = storySectionsToGenerationPrompt(generationSections, {
+        const generationPrompt = storySectionsToGenerationPrompt(workingSections, {
           disableThinkingPrefill: selectedModel.disableThinkingPrefill || '</think>',
           disableThinking,
         });
@@ -477,7 +473,7 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
       });
       stopGeneration();
     }
-  }, [selectedModel, selectedStory, stories, isGenerating, samplingParams, disableThinking, effectiveUseChatCompletion, markGenerationChanged, startGeneration, stopGeneration, setResponseMetadata, updateStory, applyWritingPlanFromStoryResponse, markModelGenerated]);
+  }, [selectedModel, selectedStory, isGenerating, samplingParams, disableThinking, effectiveUseChatCompletion, markGenerationChanged, startGeneration, stopGeneration, setResponseMetadata, updateStory, markModelGenerated]);
   
   // Ctrl+Enter hotkey for generate/stop
   const handleStop = useCallback(() => {
@@ -540,7 +536,7 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   const rawPromptPreview = selectedStory && selectedModel
     ? replacePlaceholdersWithModelTokens(
         storySectionsToGenerationPrompt(
-          ensureAssistantTail(resolveSectionsForGeneration(selectedStory, stories)).sections,
+          ensureAssistantTail(selectedStory.sections || []).sections,
           {
             disableThinkingPrefill: selectedModel.disableThinkingPrefill || '</think>',
             disableThinking,
