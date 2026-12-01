@@ -7,7 +7,8 @@ import type {
   ChatMessage,
   ChatCompletionRequest,
   ChatCompletionChunk,
-  CompletionModelConfig,
+  ResolvedCompletionModelConfig,
+  ResolvedModelConfig,
   UsageInfo,
 } from '../types';
 import { SPECIAL_TOKENS, DEFAULT_SAMPLING_PARAMS } from '../types';
@@ -66,7 +67,7 @@ export function replaceModelTokensWithPlaceholders(
 
 // Build the request body for the completion API
 function buildRequestBody(
-  model: ModelConfig,
+  model: ResolvedModelConfig,
   prompt: string,
   samplingParams: SamplingParams
 ): CompletionRequest {
@@ -132,7 +133,7 @@ function buildRequestBody(
 
 // Build the request body for the chat completion API
 function buildChatRequestBody(
-  model: ModelConfig,
+  model: ResolvedModelConfig,
   messages: ChatMessage[],
   samplingParams: SamplingParams,
   disableThinking: boolean = false
@@ -271,7 +272,7 @@ function normalizeCompletionChunk(chunk: CompletionChunk): CompletionChunk {
   return chunk.usage ? { ...chunk, usage: normalizeUsage(chunk.usage) } : chunk;
 }
 
-function buildCompletionModelProviderConfig(model: CompletionModelConfig): ProviderConfig | undefined {
+function buildCompletionModelProviderConfig(model: ResolvedCompletionModelConfig): ProviderConfig | undefined {
   const provider: ProviderConfig = {};
 
   if (model.bannedProviders.length > 0) {
@@ -351,7 +352,7 @@ async function processSentenceStream(
 }
 
 export async function streamSentenceCompletion(
-  model: CompletionModelConfig,
+  model: ResolvedCompletionModelConfig,
   context: string,
   callbacks: SentenceCompletionCallbacks,
   abortSignal: AbortSignal
@@ -462,7 +463,7 @@ export async function streamSentenceCompletion(
 }
 
 export async function requestSentenceCompletion(
-  model: CompletionModelConfig,
+  model: ResolvedCompletionModelConfig,
   context: string,
   abortSignal?: AbortSignal
 ): Promise<SentenceCompletionResult> {
@@ -550,7 +551,7 @@ export async function requestSentenceCompletion(
 
 // Suggest a title for a story using the utility model via chat completions
 export async function suggestTitle(
-  model: CompletionModelConfig,
+  model: ResolvedCompletionModelConfig,
   promptTemplate: string,
   storyContent: string,
   adjacentTitles: string[],
@@ -599,7 +600,7 @@ export async function suggestTitle(
 
 // Stream completion from the API
 export async function streamCompletion(
-  model: ModelConfig,
+  model: ResolvedModelConfig,
   prompt: string,
   samplingParams: SamplingParams,
   callbacks: GenerationCallbacks,
@@ -743,7 +744,7 @@ function chatChunkToCompletionChunk(chunk: ChatCompletionChunk): CompletionChunk
 
 // Stream chat completion from the API
 export async function streamChatCompletion(
-  model: ModelConfig,
+  model: ResolvedModelConfig,
   messages: ChatMessage[],
   samplingParams: SamplingParams,
   callbacks: GenerationCallbacks,
@@ -847,4 +848,3 @@ export async function streamChatCompletion(
     }
   }
 }
-

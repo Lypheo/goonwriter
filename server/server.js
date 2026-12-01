@@ -98,6 +98,7 @@ const ALLOWED_TYPES = new Set([
   'stories',
   'models',
   'completionModels',
+  'providers',
   'settings',
   'appState',
 ]);
@@ -119,6 +120,7 @@ function validatePayload(type, payload) {
     case 'appState':
       return isPlainObject(payload);
     case 'models':
+    case 'providers':
       return Array.isArray(payload);
     default:
       return false;
@@ -299,6 +301,8 @@ function getDefaultData(type) {
     case 'stories':
       return [];
     case 'models':
+      return [];
+    case 'providers':
       return [];
     case 'completionModels':
       return { models: [] };

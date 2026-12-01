@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useModelStore, useGenerationStore, useDataStore, useAppStore, useCompletionModelStore } from '../../stores';
+import { useModelStore, useGenerationStore, useDataStore, useAppStore, useCompletionModelStore, useProviderStore } from '../../stores';
 import { replacePlaceholdersWithModelTokens, streamCompletion, streamChatCompletion } from '../../services/llmService';
 import { storySectionsToChatMessages, storySectionsToGenerationPrompt } from '../../services/storySections';
 import { createPrefillFilter, splitStreamedContent } from '../../services/streamedContent';
@@ -82,14 +82,23 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   const completionModels = useCompletionModelStore((s) => s.models);
   const updateCompletionModel = useCompletionModelStore((s) => s.updateModel);
   const enabledCompletionCount = completionModels.filter((m) => m.enabled).length;
+  const apiProviders = useProviderStore((s) => s.providers);
 
   const enabledModels = useMemo(
-    () => models.filter((model) => model.enabled !== false),
-    [models]
+    () => models
+      .filter((model) => model.enabled !== false)
+      .map((model) => {
+        const provider = apiProviders.find((item) => item.id === model.providerId);
+        return { ...model, baseUrl: provider?.baseUrl || '', token: provider?.token || '' };
+      }),
+    [models, apiProviders]
   );
   
-  const selectedModelRaw = getSelectedModel();
-  const selectedModel = selectedModelRaw && selectedModelRaw.enabled !== false ? selectedModelRaw : null;
+  const selectedModelConfig = getSelectedModel();
+  const selectedModelProvider = apiProviders.find((provider) => provider.id === selectedModelConfig?.providerId);
+  const selectedModel = selectedModelConfig && selectedModelConfig.enabled !== false
+    ? { ...selectedModelConfig, baseUrl: selectedModelProvider?.baseUrl || '', token: selectedModelProvider?.token || '' }
+    : null;
   const selectedStory = stories.find((s) => s.id === selectedStoryId);
   const selectedProviderKey = selectedModel?.selectedProvider?.trim() || 'auto';
   const effectiveUseChatCompletion = useChatCompletion || !!selectedModel?.chatOnly;
@@ -291,6 +300,10 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
 
   const handleGenerate = useCallback(async () => {
     if (!selectedModel || !selectedStory || isGenerating) return;
+    if (!selectedModel.baseUrl.trim()) {
+      alert('Select a configured API provider for this model.');
+      return;
+    }
 
     const ensured = ensureAssistantTail(selectedStory.sections || []);
     let workingSections = ensured.sections;

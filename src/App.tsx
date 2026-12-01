@@ -4,7 +4,7 @@ import { ContentsSidebar } from './components/sidebar/ContentsSidebar';
 import { PromptEngineeringSidebar } from './components/sidebar/PromptEngineeringSidebar';
 import { RightSidebar } from './components/sidebar/RightSidebar';
 import { StoryEditor } from './components/editor/StoryEditor';
-import { useDataStore, useModelStore, useAppStore, useCompletionModelStore } from './stores';
+import { useDataStore, useModelStore, useAppStore, useCompletionModelStore, useProviderStore } from './stores';
 
 const LEFT_PANEL_WIDTH_STORAGE_KEY = 'goonwriter:leftPanelWidth';
 const LEFT_PANEL_COLLAPSED_STORAGE_KEY = 'goonwriter:leftPanelCollapsed';
@@ -62,7 +62,10 @@ function App() {
         setIsLoading(true);
         setError(null);
         
-        // Initialize data and model stores first
+        // Migrate per-model API credentials before initializing model stores.
+        await useProviderStore.getState().initialize();
+
+        // Initialize data and model stores
         await Promise.all([
           useDataStore.getState().initialize(),
           useModelStore.getState().initialize(),

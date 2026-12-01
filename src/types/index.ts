@@ -64,12 +64,18 @@ export interface StorySection {
 }
 
 // Model configuration
+export interface ApiProviderProfile {
+  id: string;
+  name: string;
+  baseUrl: string;
+  token: string;
+}
+
 export interface ModelConfig {
   id: string;
   name: string;
   enabled: boolean;
-  baseUrl: string;
-  token: string;
+  providerId?: string;
   modelId: string;
   chatOnly: boolean;
   disableThinkingPrefill: string;
@@ -267,8 +273,7 @@ export type SectionType = 'system' | 'user' | 'ai' | 'default';
 export interface CompletionModelConfig {
   id: string;
   name: string;
-  baseUrl: string;
-  token: string;
+  providerId?: string;
   modelId: string;
   bannedProviders: string[];
   allowedQuantizations: string[];
@@ -284,6 +289,9 @@ export interface CompletionModelConfig {
   createdAt: number;
   updatedAt: number;
 }
+
+export type ResolvedModelConfig = ModelConfig & Pick<ApiProviderProfile, 'baseUrl' | 'token'>;
+export type ResolvedCompletionModelConfig = CompletionModelConfig & Pick<ApiProviderProfile, 'baseUrl' | 'token'>;
 
 // Sentence completion settings (persisted)
 export interface CompletionSettings {

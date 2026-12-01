@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useDataStore, useAppStore, useCompletionModelStore } from '../../stores';
+import { useDataStore, useAppStore, useCompletionModelStore, useProviderStore } from '../../stores';
 import { Button, Input, Modal, ConfirmDialog } from '../ui/common';
 import { suggestTitle } from '../../services/llmService';
 
@@ -114,6 +114,7 @@ export function LeftSidebar() {
   } = useAppStore();
   
   const { models: completionModels } = useCompletionModelStore();
+  const apiProviders = useProviderStore((state) => state.providers);
   
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
   const [expandedCollections, setExpandedCollections] = useState<Set<string>>(new Set());
@@ -262,11 +263,21 @@ export function LeftSidebar() {
 
   const handleSuggestTitle = async () => {
     if (!editingItem || editingItem.type !== 'story') return;
-    const utilityModel = completionModels.find((m) => m.isUtilityModel);
-    if (!utilityModel) {
+    const utilityModelConfig = completionModels.find((model) => model.isUtilityModel);
+    if (!utilityModelConfig) {
       setTitleSuggestionError('No utility model configured. Enable one in Completion Models settings.');
       return;
     }
+    const utilityProvider = apiProviders.find((provider) => provider.id === utilityModelConfig.providerId);
+    if (!utilityProvider) {
+      setTitleSuggestionError('The utility model has no configured API provider.');
+      return;
+    }
+    const utilityModel = {
+      ...utilityModelConfig,
+      baseUrl: utilityProvider.baseUrl,
+      token: utilityProvider.token,
+    };
     const story = stories.find((s) => s.id === editingItem.id);
     if (!story) return;
 

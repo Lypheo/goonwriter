@@ -8,7 +8,7 @@ import Placeholder from '@tiptap/extension-placeholder';
 import { UndoRedo } from '@tiptap/extensions';
 import type { Editor } from '@tiptap/core';
 import { useAppStore, useCompletionModelStore, useDataStore, useGenerationStore } from '../../stores';
-import type { CompletionModelConfig, StorySection } from '../../types';
+import type { ResolvedCompletionModelConfig, StorySection } from '../../types';
 import { streamSentenceCompletion } from '../../services/llmService';
 import { createId } from '../../services/id';
 import {
@@ -990,7 +990,7 @@ export function StoryEditor({
     setCompletionItems(initialItems);
     setCompletionVisible(true);
 
-    enabledModels.forEach((model: CompletionModelConfig) => {
+    enabledModels.forEach((model: ResolvedCompletionModelConfig) => {
       const controller = new AbortController();
       completionAbortControllers.current.set(model.id, controller);
 

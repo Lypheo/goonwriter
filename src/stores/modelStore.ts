@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 import type { ModelConfig, InstructionTemplate, SamplingParams, ResponseMetadata, StorySection } from '../types';
 import { DEFAULT_SAMPLING_PARAMS } from '../types';
 import { fetchData, saveData } from '../services/apiService';
+import { useProviderStore } from './providerStore';
 
 const defaultInstructionTemplate: InstructionTemplate = {
   systemPromptPrefix: '',
@@ -100,6 +101,7 @@ export const useModelStore = create<ModelState>()(
         const now = Date.now();
         const model: ModelConfig = {
           ...config,
+          providerId: config.providerId || useProviderStore.getState().providers[0]?.id || '',
           id: uuidv4(),
           selectedProvider: null,
           chatCompletionByProvider: {},

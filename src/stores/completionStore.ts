@@ -1,8 +1,9 @@
 import { create } from 'zustand';
 import { subscribeWithSelector } from 'zustand/middleware';
 import { v4 as uuidv4 } from 'uuid';
-import type { CompletionModelConfig, CompletionSettings } from '../types';
+import type { CompletionModelConfig, CompletionSettings, ResolvedCompletionModelConfig } from '../types';
 import { fetchData, saveData } from '../services/apiService';
+import { useProviderStore } from './providerStore';
 
 // Debounce save
 let saveTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -20,8 +21,8 @@ interface CompletionModelState {
   updateModel: (id: string, updates: Partial<Omit<CompletionModelConfig, 'id' | 'createdAt' | 'updatedAt'>>) => void;
   deleteModel: (id: string) => void;
   duplicateModel: (id: string) => CompletionModelConfig | null;
-  getEnabledModels: () => CompletionModelConfig[];
-  getUtilityModel: () => CompletionModelConfig | null;
+  getEnabledModels: () => ResolvedCompletionModelConfig[];
+  getUtilityModel: () => ResolvedCompletionModelConfig | null;
   accumulateCost: (id: string, cost: number, tokens: number) => void;
 }
 
@@ -56,8 +57,7 @@ export const useCompletionModelStore = create<CompletionModelState>()(
       const model: CompletionModelConfig = {
         id: uuidv4(),
         name: partial?.name || 'New Completion Model',
-        baseUrl: partial?.baseUrl || 'https://openrouter.ai/api/v1',
-        token: partial?.token || '',
+        providerId: partial?.providerId || useProviderStore.getState().providers[0]?.id || '',
         modelId: partial?.modelId || '',
         bannedProviders: partial?.bannedProviders || [],
         allowedQuantizations: partial?.allowedQuantizations || [],
@@ -130,11 +130,20 @@ export const useCompletionModelStore = create<CompletionModelState>()(
     },
 
     getEnabledModels: () => {
-      return get().models.filter((m) => m.enabled && m.modelId.trim() && m.baseUrl.trim());
+      const providers = useProviderStore.getState().providers;
+      return get().models
+        .filter((model) => model.enabled && model.modelId.trim())
+        .flatMap((model) => {
+          const provider = providers.find((item) => item.id === model.providerId);
+          return provider ? [{ ...model, baseUrl: provider.baseUrl, token: provider.token }] : [];
+        });
     },
 
     getUtilityModel: () => {
-      return get().models.find((m) => m.isUtilityModel) || null;
+      const model = get().models.find((item) => item.isUtilityModel);
+      if (!model) return null;
+      const provider = useProviderStore.getState().providers.find((item) => item.id === model.providerId);
+      return provider ? { ...model, baseUrl: provider.baseUrl, token: provider.token } : null;
     },
 
     accumulateCost: (id, cost, tokens) => {

@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
-import { useModelStore, defaultInstructionTemplate } from '../../stores';
+import { useModelStore, useProviderStore, defaultInstructionTemplate } from '../../stores';
 import type { InstructionTemplate } from '../../types';
 import { Input, Textarea, Select, Modal } from '../ui/common';
 import { StringListEditor } from '../ui/StringListEditor';
 import { appendUniqueListValues, copyListValues } from './providerListUtils';
+import { ApiProviderManagerDialog } from './ApiProviderManagerDialog';
 
 interface ModelConfigDialogProps {
   isOpen: boolean;
@@ -35,13 +36,22 @@ const EditIcon = () => (
   </svg>
 );
 
+const SettingsIcon = () => (
+  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 001.065-2.572c1.756-.426 1.756-2.924 0-3.35a1.724 1.724 0 00-1.066-2.572c-.94-1.544.827-3.31 2.37-2.37a1.724 1.724 0 002.574-1.066z" />
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+  </svg>
+);
+
 export function ModelConfigDialog({ isOpen, onClose }: ModelConfigDialogProps) {
   const { models, createModel, updateModel, deleteModel, duplicateModel, selectedModelId } = useModelStore();
+  const { providers } = useProviderStore();
   
   // Currently selected model in the list (for editing)
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [isProviderManagerOpen, setIsProviderManagerOpen] = useState(false);
   const selectedItemRef = useRef<HTMLDivElement | null>(null);
   const lastLoadedIdRef = useRef<string | null>(null);
   const didInitSelectionRef = useRef(false);
@@ -50,8 +60,7 @@ export function ModelConfigDialog({ isOpen, onClose }: ModelConfigDialogProps) {
   const [formData, setFormData] = useState<{
     name: string;
     enabled: boolean;
-    baseUrl: string;
-    token: string;
+    providerId: string;
     modelId: string;
     chatOnly: boolean;
     disableThinkingPrefill: string;
@@ -59,8 +68,7 @@ export function ModelConfigDialog({ isOpen, onClose }: ModelConfigDialogProps) {
   }>({
     name: '',
     enabled: true,
-    baseUrl: '',
-    token: '',
+    providerId: '',
     modelId: '',
     chatOnly: false,
     disableThinkingPrefill: '</think>',
@@ -96,8 +104,7 @@ export function ModelConfigDialog({ isOpen, onClose }: ModelConfigDialogProps) {
       setFormData({
         name: '',
         enabled: true,
-        baseUrl: '',
-        token: '',
+        providerId: '',
         modelId: '',
         chatOnly: false,
         disableThinkingPrefill: '</think>',
@@ -116,8 +123,7 @@ export function ModelConfigDialog({ isOpen, onClose }: ModelConfigDialogProps) {
     setFormData({
       name: model.name,
       enabled: model.enabled ?? true,
-      baseUrl: model.baseUrl,
-      token: model.token,
+      providerId: model.providerId || '',
       modelId: model.modelId,
       chatOnly: model.chatOnly ?? false,
       disableThinkingPrefill: model.disableThinkingPrefill ?? '</think>',
@@ -149,8 +155,7 @@ export function ModelConfigDialog({ isOpen, onClose }: ModelConfigDialogProps) {
     const newModel = createModel({
       name: 'New Model',
       enabled: true,
-      baseUrl: 'https://openrouter.ai/api/v1',
-      token: '',
+      providerId: providers[0]?.id || '',
       modelId: '',
       chatOnly: false,
       disableThinkingPrefill: '</think>',
@@ -233,7 +238,7 @@ export function ModelConfigDialog({ isOpen, onClose }: ModelConfigDialogProps) {
   
   // Auto-save on form changes (debounced via updateModel)
   useEffect(() => {
-    if (selectedId && formData.name.trim() && formData.baseUrl.trim() && formData.modelId.trim()) {
+    if (selectedId && formData.name.trim() && formData.modelId.trim()) {
       const timeoutId = setTimeout(() => {
         updateModel(selectedId, formData);
       }, 500);
@@ -242,14 +247,15 @@ export function ModelConfigDialog({ isOpen, onClose }: ModelConfigDialogProps) {
   }, [formData, selectedId]);
   
   return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      title="Model Configuration"
-      size="xl"
-      bodyClassName="max-h-[85vh] overflow-hidden"
-    >
-      <div className="flex h-[75vh] -m-4">
+    <>
+      <Modal
+        isOpen={isOpen}
+        onClose={onClose}
+        title="Model Configuration"
+        size="xl"
+        bodyClassName="max-h-[85vh] overflow-hidden"
+      >
+        <div className="flex h-[75vh] -m-4">
         {/* Left panel - Model list */}
         <div className="w-56 flex-shrink-0 border-r border-gray-200 flex flex-col bg-gray-50">
           {/* List header with actions */}
@@ -385,20 +391,26 @@ export function ModelConfigDialog({ isOpen, onClose }: ModelConfigDialogProps) {
                 <span>Enabled (show in model list)</span>
               </label>
               
-              <Input
-                label="API Base URL *"
-                value={formData.baseUrl}
-                onChange={(e) => setFormData((prev) => ({ ...prev, baseUrl: e.target.value }))}
-                placeholder="https://openrouter.ai/api/v1"
-              />
-              
-              <Input
-                label="API Token"
-                type="password"
-                value={formData.token}
-                onChange={(e) => setFormData((prev) => ({ ...prev, token: e.target.value }))}
-                placeholder="sk-..."
-              />
+              <div className="flex items-end gap-2">
+                <Select
+                  label="API Provider *"
+                  value={formData.providerId}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, providerId: e.target.value }))}
+                  options={[
+                    { value: '', label: 'Select a provider...' },
+                    ...providers.map((provider) => ({ value: provider.id, label: provider.name })),
+                  ]}
+                />
+                <button
+                  type="button"
+                  onClick={() => setIsProviderManagerOpen(true)}
+                  className="mb-0.5 rounded border border-gray-300 p-2 text-gray-600 hover:bg-gray-50"
+                  title="Configure API providers"
+                  aria-label="Configure API providers"
+                >
+                  <SettingsIcon />
+                </button>
+              </div>
 
               <Input
                 label="Disable Thinking Prefill"
@@ -555,7 +567,15 @@ export function ModelConfigDialog({ isOpen, onClose }: ModelConfigDialogProps) {
             </div>
           )}
         </div>
-      </div>
-    </Modal>
+        </div>
+      </Modal>
+      <ApiProviderManagerDialog
+        isOpen={isProviderManagerOpen}
+        onClose={() => setIsProviderManagerOpen(false)}
+        onProviderCreated={(providerId) => {
+          setFormData((previous) => ({ ...previous, providerId }));
+        }}
+      />
+    </>
   );
 }

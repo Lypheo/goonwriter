@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
-import { useCompletionModelStore } from '../../stores';
+import { useCompletionModelStore, useProviderStore } from '../../stores';
 import type { CompletionModelConfig } from '../../types';
 import { Input, Textarea, Select, Modal, Slider } from '../ui/common';
 import { StringListEditor } from '../ui/StringListEditor';
 import { appendUniqueListValues, copyListValues } from './providerListUtils';
+import { ApiProviderManagerDialog } from './ApiProviderManagerDialog';
 
 interface CompletionModelConfigDialogProps {
   isOpen: boolean;
@@ -35,6 +36,13 @@ const EditIcon = () => (
   </svg>
 );
 
+const SettingsIcon = () => (
+  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 001.065-2.572c1.756-.426 1.756-2.924 0-3.35a1.724 1.724 0 00-1.066-2.572c-.94-1.544.827-3.31 2.37-2.37a1.724 1.724 0 002.574-1.066z" />
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+  </svg>
+);
+
 function formatCost(cost: number): string {
   if (cost === 0) return '$0';
   if (cost < 0.1) return `${(cost * 100).toFixed(3)}¢`;
@@ -43,9 +51,11 @@ function formatCost(cost: number): string {
 
 export function CompletionModelConfigDialog({ isOpen, onClose }: CompletionModelConfigDialogProps) {
   const { models, createModel, updateModel, deleteModel, duplicateModel } = useCompletionModelStore();
+  const { providers } = useProviderStore();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [isProviderManagerOpen, setIsProviderManagerOpen] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const lastLoadedIdRef = useRef<string | null>(null);
   const [bannedProvidersDraft, setBannedProvidersDraft] = useState('');
@@ -53,8 +63,7 @@ export function CompletionModelConfigDialog({ isOpen, onClose }: CompletionModel
 
   const [formData, setFormData] = useState<Omit<CompletionModelConfig, 'id' | 'createdAt' | 'updatedAt' | 'totalCost' | 'totalTokens'>>({
     name: '',
-    baseUrl: '',
-    token: '',
+    providerId: providers[0]?.id || '',
     modelId: '',
     bannedProviders: [],
     allowedQuantizations: [],
@@ -108,8 +117,7 @@ export function CompletionModelConfigDialog({ isOpen, onClose }: CompletionModel
       lastLoadedIdRef.current = null;
       setFormData({
         name: '',
-        baseUrl: '',
-        token: '',
+        providerId: providers[0]?.id || '',
         modelId: '',
         bannedProviders: [],
         allowedQuantizations: [],
@@ -134,8 +142,7 @@ export function CompletionModelConfigDialog({ isOpen, onClose }: CompletionModel
     lastLoadedIdRef.current = selectedId;
     setFormData({
       name: model.name,
-      baseUrl: model.baseUrl,
-      token: model.token,
+      providerId: model.providerId || '',
       modelId: model.modelId,
       bannedProviders: model.bannedProviders,
       allowedQuantizations: model.allowedQuantizations,
@@ -203,8 +210,9 @@ export function CompletionModelConfigDialog({ isOpen, onClose }: CompletionModel
   }, [formData, selectedId, updateModel]);
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Sentence Completion Models" size="xl">
-      <div className="flex h-[60vh] -m-4">
+    <>
+      <Modal isOpen={isOpen} onClose={onClose} title="Sentence Completion Models" size="xl">
+        <div className="flex h-[60vh] -m-4">
         {/* Left panel - Model list */}
         <div className="w-56 flex-shrink-0 border-r border-gray-200 flex flex-col bg-gray-50">
           <div className="p-2 border-b border-gray-200 flex items-center gap-1">
@@ -353,20 +361,26 @@ export function CompletionModelConfigDialog({ isOpen, onClose }: CompletionModel
                 />
               </div>
 
-              <Input
-                label="API Base URL *"
-                value={formData.baseUrl}
-                onChange={(e) => setFormData((prev) => ({ ...prev, baseUrl: e.target.value }))}
-                placeholder="https://openrouter.ai/api/v1"
-              />
-
-              <Input
-                label="API Token"
-                type="password"
-                value={formData.token}
-                onChange={(e) => setFormData((prev) => ({ ...prev, token: e.target.value }))}
-                placeholder="sk-..."
-              />
+              <div className="flex items-end gap-2">
+                <Select
+                  label="API Provider *"
+                  value={formData.providerId || ''}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, providerId: e.target.value }))}
+                  options={[
+                    { value: '', label: 'Select a provider...' },
+                    ...providers.map((provider) => ({ value: provider.id, label: provider.name })),
+                  ]}
+                />
+                <button
+                  type="button"
+                  onClick={() => setIsProviderManagerOpen(true)}
+                  className="mb-0.5 rounded border border-gray-300 p-2 text-gray-600 hover:bg-gray-50"
+                  title="Configure API providers"
+                  aria-label="Configure API providers"
+                >
+                  <SettingsIcon />
+                </button>
+              </div>
 
               {/* Provider filtering */}
               <div className="border-t pt-4">
@@ -483,7 +497,15 @@ export function CompletionModelConfigDialog({ isOpen, onClose }: CompletionModel
             </div>
           )}
         </div>
-      </div>
-    </Modal>
+        </div>
+      </Modal>
+      <ApiProviderManagerDialog
+        isOpen={isProviderManagerOpen}
+        onClose={() => setIsProviderManagerOpen(false)}
+        onProviderCreated={(providerId) => {
+          setFormData((previous) => ({ ...previous, providerId }));
+        }}
+      />
+    </>
   );
 }
