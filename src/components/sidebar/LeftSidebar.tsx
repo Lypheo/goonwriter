@@ -85,6 +85,31 @@ function formatRelativeDate(timestamp: number): string {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
+const EXPANDED_GROUPS_STORAGE_KEY = 'goonwriter:expandedGroups';
+const EXPANDED_COLLECTIONS_STORAGE_KEY = 'goonwriter:expandedCollections';
+
+function readStoredIdSet(key: string): Set<string> | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredIdSet(key: string, ids: Set<string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(Array.from(ids)));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
 export function LeftSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   const {
     groups,
@@ -116,22 +141,39 @@ export function LeftSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   const { models: completionModels } = useCompletionModelStore();
   const apiProviders = useProviderStore((state) => state.providers);
   
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
-  const [expandedCollections, setExpandedCollections] = useState<Set<string>>(new Set());
-  
-  // Expand tree to show selected story on mount
-  useEffect(() => {
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => {
+    const stored = readStoredIdSet(EXPANDED_GROUPS_STORAGE_KEY);
+    if (stored !== null) return stored;
+    const initial = new Set<string>();
     if (selectedStoryId) {
-      const story = stories.find(s => s.id === selectedStoryId);
-      if (story) {
-        const collection = collections.find(c => c.id === story.collectionId);
-        if (collection) {
-          setExpandedCollections(prev => new Set([...prev, collection.id]));
-          setExpandedGroups(prev => new Set([...prev, collection.groupId]));
-        }
+      const story = stories.find((s) => s.id === selectedStoryId);
+      const collection = story ? collections.find((c) => c.id === story.collectionId) : undefined;
+      if (collection) {
+        initial.add(collection.groupId);
       }
     }
-  }, []); // Run once on mount
+    return initial;
+  });
+  const [expandedCollections, setExpandedCollections] = useState<Set<string>>(() => {
+    const stored = readStoredIdSet(EXPANDED_COLLECTIONS_STORAGE_KEY);
+    if (stored !== null) return stored;
+    const initial = new Set<string>();
+    if (selectedStoryId) {
+      const story = stories.find((s) => s.id === selectedStoryId);
+      if (story) {
+        initial.add(story.collectionId);
+      }
+    }
+    return initial;
+  });
+
+  useEffect(() => {
+    writeStoredIdSet(EXPANDED_GROUPS_STORAGE_KEY, expandedGroups);
+  }, [expandedGroups]);
+
+  useEffect(() => {
+    writeStoredIdSet(EXPANDED_COLLECTIONS_STORAGE_KEY, expandedCollections);
+  }, [expandedCollections]);
   
   // Modal states
   const [showGroupModal, setShowGroupModal] = useState(false);
@@ -151,29 +193,33 @@ export function LeftSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   const [promptDraft, setPromptDraft] = useState(titleSuggestionPrompt);
   
   const toggleGroup = (id: string) => {
-    const newExpanded = new Set(expandedGroups);
-    if (newExpanded.has(id)) {
-      newExpanded.delete(id);
-    } else {
-      newExpanded.add(id);
-    }
-    setExpandedGroups(newExpanded);
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
   };
   
   const toggleCollection = (id: string) => {
-    const newExpanded = new Set(expandedCollections);
-    if (newExpanded.has(id)) {
-      newExpanded.delete(id);
-    } else {
-      newExpanded.add(id);
-    }
-    setExpandedCollections(newExpanded);
+    setExpandedCollections((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
   };
   
   const handleCreateGroup = () => {
     if (newItemName.trim()) {
       const group = createGroup(newItemName.trim());
-      setExpandedGroups(new Set([...expandedGroups, group.id]));
+      setExpandedGroups((prev) => new Set([...prev, group.id]));
       setNewItemName('');
       setShowGroupModal(false);
     }
@@ -182,7 +228,8 @@ export function LeftSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   const handleCreateCollection = () => {
     if (newItemName.trim() && parentId) {
       const collection = createCollection(parentId, newItemName.trim());
-      setExpandedCollections(new Set([...expandedCollections, collection.id]));
+      setExpandedGroups((prev) => (prev.has(parentId) ? prev : new Set([...prev, parentId])));
+      setExpandedCollections((prev) => new Set([...prev, collection.id]));
       setNewItemName('');
       setShowCollectionModal(false);
       setParentId(null);
@@ -192,6 +239,7 @@ export function LeftSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   const handleCreateStory = () => {
     if (newItemName.trim() && parentId) {
       const story = createStory(parentId, newItemName.trim());
+      setExpandedCollections((prev) => (prev.has(parentId) ? prev : new Set([...prev, parentId])));
       setSelectedStory(story.id);
       setNewItemName('');
       setShowStoryModal(false);
@@ -220,16 +268,42 @@ export function LeftSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   const handleDelete = () => {
     if (deleteConfirm) {
       switch (deleteConfirm.type) {
-        case 'group':
+        case 'group': {
+          const childCollectionIds = new Set(
+            collections.filter((c) => c.groupId === deleteConfirm.id).map((c) => c.id)
+          );
           deleteGroup(deleteConfirm.id);
+          setExpandedGroups((prev) => {
+            if (!prev.has(deleteConfirm.id)) return prev;
+            const next = new Set(prev);
+            next.delete(deleteConfirm.id);
+            return next;
+          });
+          if (childCollectionIds.size > 0) {
+            setExpandedCollections((prev) => {
+              let changed = false;
+              const next = new Set(prev);
+              childCollectionIds.forEach((cid) => {
+                if (next.delete(cid)) changed = true;
+              });
+              return changed ? next : prev;
+            });
+          }
           if (selectedGroupId === deleteConfirm.id) {
             setSelectedGroup(null);
             setSelectedCollection(null);
             setSelectedStory(null);
           }
           break;
+        }
         case 'collection':
           deleteCollection(deleteConfirm.id);
+          setExpandedCollections((prev) => {
+            if (!prev.has(deleteConfirm.id)) return prev;
+            const next = new Set(prev);
+            next.delete(deleteConfirm.id);
+            return next;
+          });
           if (selectedCollectionId === deleteConfirm.id) {
             setSelectedCollection(null);
             setSelectedStory(null);
