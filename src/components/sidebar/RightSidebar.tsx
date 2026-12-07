@@ -1,10 +1,8 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useModelStore, useGenerationStore, useDataStore, useAppStore, useCompletionModelStore, useProviderStore } from '../../stores';
-import { replacePlaceholdersWithModelTokens, streamCompletion, streamChatCompletion } from '../../services/llmService';
-import { storySectionsToChatMessages, storySectionsToGenerationPrompt } from '../../services/storySections';
-import { createPrefillFilter, splitStreamedContent } from '../../services/streamedContent';
-import { appendAuthorshipSpan } from '../../services/authorship';
-import { createId } from '../../services/id';
+import { replacePlaceholdersWithModelTokens } from '../../services/llmService';
+import { storySectionsToGenerationPrompt } from '../../services/storySections';
+import { ensureAssistantTail, startStoryGeneration, stopStoryGeneration } from '../../services/generationController';
 import { fetchOpenRouterModelInfo } from '../../services/apiService';
 import type { OpenRouterProviderInfo } from '../../services/apiService';
 import { Button, Modal, Slider } from '../ui/common';
@@ -12,7 +10,6 @@ import { ModelConfigDialog } from './ModelConfigDialog';
 import { CompletionModelConfigDialog } from './CompletionModelConfigDialog';
 import { SamplingParams } from './SamplingParams';
 import { ResponseMetadata } from './ResponseMetadata';
-import type { StorySection } from '../../types';
 
 const SettingsIcon = () => (
   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -50,11 +47,10 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
     samplingParams,
     setSamplingParams,
     updateModel,
-    markModelGenerated,
   } = useModelStore();
   
-  const { isGenerating, startGeneration, markGenerationChanged, stopGeneration, setResponseMetadata, responseMetadata } = useGenerationStore();
-  const { stories, updateStory } = useDataStore();
+  const { isGenerating, disableThinking, setDisableThinking } = useGenerationStore();
+  const { stories } = useDataStore();
   const { selectedStoryId } = useAppStore();
   
   const [showModelDialog, setShowModelDialog] = useState(false);
@@ -67,7 +63,6 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   const [modelDropdownMaxHeight, setModelDropdownMaxHeight] = useState(384);
   const [isProviderDropdownOpen, setIsProviderDropdownOpen] = useState(false);
   const [providerDropdownMaxHeight, setProviderDropdownMaxHeight] = useState(320);
-  const [disableThinking, setDisableThinking] = useState(false);
   const [useChatCompletion, setUseChatCompletion] = useState(false);
   const [openRouterPricingByModelId, setOpenRouterPricingByModelId] = useState<Record<string, { prompt: number | null; completion: number | null }>>({});
   const [openRouterProvidersByModelId, setOpenRouterProvidersByModelId] = useState<Record<string, OpenRouterProviderInfo[]>>({});
@@ -76,8 +71,6 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   const modelDropdownButtonRef = useRef<HTMLButtonElement | null>(null);
   const providerDropdownRef = useRef<HTMLDivElement | null>(null);
   const providerDropdownButtonRef = useRef<HTMLButtonElement | null>(null);
-  const latestPromptTokenEstimateRef = useRef(0);
-  const latestCompletionTokenEstimateRef = useRef(0);
   
   const completionModels = useCompletionModelStore((s) => s.models);
   const updateCompletionModel = useCompletionModelStore((s) => s.updateModel);
@@ -277,261 +270,17 @@ export function RightSidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
     }
   }, [enabledModels, selectedModelId, setSelectedModel]);
 
-  const ensureAssistantTail = (inputSections: StorySection[]): { sections: StorySection[]; assistantIndex: number } => {
-    const next = inputSections.map((section) => ({ ...section }));
-    const lastIndex = next.length - 1;
-
-    if (lastIndex < 0) {
-      next.push(
-        { id: createId(), type: 'system', content: '', thinkingContent: '', collapsed: false },
-        { id: createId(), type: 'user', content: '', thinkingContent: '', collapsed: false },
-        { id: createId(), type: 'assistant', content: '', thinkingContent: '', collapsed: false }
-      );
-      return { sections: next, assistantIndex: 2 };
-    }
-
-    if (next[lastIndex].type === 'assistant') {
-      return { sections: next, assistantIndex: lastIndex };
-    }
-
-    next.push({ id: createId(), type: 'assistant', content: '', thinkingContent: '', collapsed: false });
-    return { sections: next, assistantIndex: next.length - 1 };
-  };
-
   const handleGenerate = useCallback(async () => {
-    if (!selectedModel || !selectedStory || isGenerating) return;
-    if (!selectedModel.baseUrl.trim()) {
-      alert('Select a configured API provider for this model.');
-      return;
-    }
-
-    const ensured = ensureAssistantTail(selectedStory.sections || []);
-    let workingSections = ensured.sections;
-    const assistantIndex = ensured.assistantIndex;
-    const assistantBaseContent = workingSections[assistantIndex].content || '';
-    const assistantBaseThinking = workingSections[assistantIndex].thinkingContent || '';
-    const assistantBaseAuthorship = workingSections[assistantIndex].authorship || [];
-    const generationModelId = selectedModel.modelId.trim() || selectedModel.id;
-    const thinkTagPrefix = selectedModel.instructionTemplate.thinkTagPrefix || '<think>';
-    const thinkTagSuffix = selectedModel.instructionTemplate.thinkTagSuffix || '</think>';
-    const thinkState = { inThink: false, buffer: '' };
-    const responseFilter = createPrefillFilter(effectiveUseChatCompletion ? assistantBaseContent : '');
-    // The prompt builder trims thinking before sending it to the provider.
-    // Separate filters handle echoes in either channel, even if both are returned.
-    const thinkingPrefill = effectiveUseChatCompletion ? assistantBaseThinking.trim() : '';
-    const rawThinkingFilter = createPrefillFilter(thinkingPrefill);
-    const explicitThinkingFilter = createPrefillFilter(thinkingPrefill);
-    let generatedResponse = '';
-    let generatedThinking = '';
-
-    let chatMessages: { role: 'system' | 'user' | 'assistant'; content: string }[] | null = null;
-    if (effectiveUseChatCompletion) {
-      chatMessages = storySectionsToChatMessages(workingSections);
-      if (!chatMessages.some((message) => message.role === 'user')) {
-        alert('Cannot use chat format: at least one user section with content is required.');
-        return;
-      }
-    }
-    
-    updateStory(selectedStory.id, {
-      sections: workingSections,
-    });
-
-    const abortController = startGeneration({
-      storyId: selectedStory.id,
-      sections: selectedStory.sections || [],
-    });
-    markModelGenerated(selectedModel.id);
-    let charCount = 0;
-    const startTime = Date.now();
-    let firstChunkAt: number | null = null;
-    latestPromptTokenEstimateRef.current = 0;
-    latestCompletionTokenEstimateRef.current = 0;
-    
-    const callbacks = {
-      onChunk: (data: { text: string; reasoning: string }) => {
-        if (firstChunkAt === null) {
-          firstChunkAt = Date.now();
-          setResponseMetadata({ latencyMs: firstChunkAt - startTime });
-        }
-        // Split raw text into response vs reasoning, then merge in explicit reasoning field if provided.
-        const parsed = splitStreamedContent(data.text, thinkState, thinkTagPrefix, thinkTagSuffix);
-        generatedResponse += responseFilter.push(parsed.responsePart);
-        generatedThinking += rawThinkingFilter.push(parsed.thinkingPart);
-        generatedThinking += explicitThinkingFilter.push(data.reasoning);
-
-        if (generatedResponse || generatedThinking) {
-          markGenerationChanged();
-        }
-
-        charCount = `${generatedResponse} ${generatedThinking}`.length;
-        
-        const elapsedSeconds = (Date.now() - startTime) / 1000;
-        const estimatedTokens = charCount / 4.35;
-        latestCompletionTokenEstimateRef.current = estimatedTokens;
-        const tps = elapsedSeconds > 0 ? estimatedTokens / elapsedSeconds : 0;
-        
-        const nextContent = `${assistantBaseContent}${generatedResponse}`;
-        const nextAuthorship = appendAuthorshipSpan(
-          assistantBaseAuthorship,
-          assistantBaseContent.length,
-          nextContent.length,
-          generationModelId,
-          nextContent
-        );
-
-        workingSections = workingSections.map((section, index) =>
-          index === assistantIndex
-            ? {
-                ...section,
-                content: nextContent,
-                thinkingContent: `${assistantBaseThinking}${generatedThinking}`,
-                ...(nextAuthorship.length > 0 ? { authorship: nextAuthorship } : { authorship: undefined }),
-              }
-            : section
-        );
-
-        updateStory(selectedStory.id, {
-          sections: workingSections,
-        });
-        
-        setResponseMetadata({ tokensPerSecond: tps });
-      },
-      onMetadata: (chunk: import('../../types').CompletionChunk) => {
-        setResponseMetadata({
-          id: chunk.id,
-          provider: chunk.provider,
-          model: chunk.model,
-          created: chunk.created,
-          finishReason: chunk.choices?.[0]?.finish_reason || null,
-          nativeFinishReason: chunk.choices?.[0]?.native_finish_reason || null,
-          usage: chunk.usage || null,
-          usageIsEstimated: false,
-        });
-        
-        // Accumulate cost and tokens when usage info is available
-        if (chunk.usage) {
-          const currentCost = selectedStory.totalCost || 0;
-          const currentTokens = selectedStory.totalTokens || 0;
-          updateStory(selectedStory.id, {
-            sections: workingSections,
-            totalCost: currentCost + (chunk.usage.cost || 0),
-            totalTokens: chunk.usage.total_tokens ?? currentTokens,
-          });
-        }
-      },
-      onError: (error: string) => {
-        setResponseMetadata({ error });
-        stopGeneration();
-      },
-      onComplete: () => {
-        if (thinkState.inThink) {
-          generatedThinking += rawThinkingFilter.push(thinkState.buffer);
-        } else {
-          generatedResponse += responseFilter.push(thinkState.buffer);
-        }
-        thinkState.buffer = '';
-        generatedResponse += responseFilter.finish();
-        generatedThinking += rawThinkingFilter.finish() + explicitThinkingFilter.finish();
-        if (generatedResponse || generatedThinking) {
-          markGenerationChanged();
-        }
-        const nextContent = `${assistantBaseContent}${generatedResponse}`;
-        const nextAuthorship = appendAuthorshipSpan(
-          assistantBaseAuthorship,
-          assistantBaseContent.length,
-          nextContent.length,
-          generationModelId,
-          nextContent
-        );
-
-        workingSections = workingSections.map((section, index) =>
-          index === assistantIndex
-            ? {
-                ...section,
-                content: nextContent,
-                thinkingContent: `${assistantBaseThinking}${generatedThinking}`,
-                ...(nextAuthorship.length > 0 ? { authorship: nextAuthorship } : { authorship: undefined }),
-              }
-            : section
-        );
-        updateStory(selectedStory.id, {
-          sections: workingSections,
-        });
-        stopGeneration();
-      },
-    };
-    
-    try {
-      if (effectiveUseChatCompletion && chatMessages) {
-        const promptTextForEstimate = chatMessages.map((message) => message.content).join(' ');
-        latestPromptTokenEstimateRef.current = promptTextForEstimate.length / 4.35;
-        await streamChatCompletion(
-          selectedModel,
-          chatMessages,
-          samplingParams,
-          callbacks,
-          abortController.signal,
-          {
-            disableThinking,
-          }
-        );
-      } else {
-        const generationPrompt = storySectionsToGenerationPrompt(workingSections, {
-          disableThinkingPrefill: selectedModel.disableThinkingPrefill || '</think>',
-          disableThinking,
-        });
-        latestPromptTokenEstimateRef.current = generationPrompt.length / 4.35;
-        await streamCompletion(
-          selectedModel,
-          generationPrompt,
-          samplingParams,
-          callbacks,
-          abortController.signal
-        );
-      }
-    } catch (error) {
-      setResponseMetadata({
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
-      stopGeneration();
-    }
-  }, [selectedModel, selectedStory, isGenerating, samplingParams, disableThinking, effectiveUseChatCompletion, markGenerationChanged, startGeneration, stopGeneration, setResponseMetadata, updateStory, markModelGenerated]);
+    await startStoryGeneration();
+  }, []);
   
   // Ctrl+Enter hotkey for generate/stop
   const handleStop = useCallback(() => {
-    if (isGenerating && selectedModel) {
-      const existingUsage = responseMetadata?.usage;
-      if (!existingUsage) {
-        const promptTokens = latestPromptTokenEstimateRef.current;
-        const completionTokens = latestCompletionTokenEstimateRef.current;
-        const totalTokens = promptTokens + completionTokens;
-        const normalizeKey = (value: string) => value.trim().toLowerCase();
-        const responseProvider = responseMetadata?.provider?.trim() || '';
-        const providerPricing = responseProvider
-          ? openRouterProvidersByModelId[selectedModel.id]?.find(
-              (provider) => normalizeKey(provider.provider_name || '') === normalizeKey(responseProvider)
-            )?.pricing
-          : undefined;
-        const pricing = providerPricing || openRouterPricingByModelId[selectedModel.id];
-        if (pricing && (typeof pricing.prompt === 'number' || typeof pricing.completion === 'number')) {
-          const promptRate = typeof pricing.prompt === 'number' ? pricing.prompt : 0;
-          const completionRate = typeof pricing.completion === 'number' ? pricing.completion : 0;
-          const estimatedCost = promptRate * promptTokens + completionRate * completionTokens;
-          setResponseMetadata({
-            usage: {
-              prompt_tokens: Math.round(promptTokens),
-              completion_tokens: Math.round(completionTokens),
-              total_tokens: Math.round(totalTokens),
-              cost: estimatedCost,
-            },
-            usageIsEstimated: true,
-          });
-        }
-      }
-    }
-    stopGeneration();
-  }, [isGenerating, openRouterPricingByModelId, responseMetadata?.usage, selectedModel, setResponseMetadata, stopGeneration]);
+    stopStoryGeneration({
+      pricing: selectedModelId ? openRouterPricingByModelId[selectedModelId] : undefined,
+      providers: selectedModelId ? openRouterProvidersByModelId[selectedModelId] : undefined,
+    });
+  }, [openRouterPricingByModelId, openRouterProvidersByModelId, selectedModelId]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

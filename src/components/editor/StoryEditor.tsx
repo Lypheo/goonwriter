@@ -7,9 +7,10 @@ import HardBreak from '@tiptap/extension-hard-break';
 import Placeholder from '@tiptap/extension-placeholder';
 import { UndoRedo } from '@tiptap/extensions';
 import type { Editor } from '@tiptap/core';
-import { useAppStore, useCompletionModelStore, useDataStore, useGenerationStore, useModelStore } from '../../stores';
+import { useAppStore, useCompletionModelStore, useDataStore, useGenerationStore, useModelStore, useProviderStore } from '../../stores';
 import type { AuthorshipSpan, ResolvedCompletionModelConfig, StorySection } from '../../types';
 import { streamSentenceCompletion } from '../../services/llmService';
+import { startStoryGeneration, stopStoryGeneration } from '../../services/generationController';
 import { createId } from '../../services/id';
 import {
   AUTHORSHIP_MARK_NAME,
@@ -301,9 +302,22 @@ export function StoryEditor({
   const completionEditorRef = useRef<Editor | null>(null);
 
   const models = useModelStore((s) => s.models);
+  const selectedModelId = useModelStore((s) => s.selectedModelId);
+  const apiProviders = useProviderStore((s) => s.providers);
   const completionModels = useCompletionModelStore((s) => s.models);
   const getEnabledCompletionModels = useCompletionModelStore((s) => s.getEnabledModels);
   const accumulateCompletionCost = useCompletionModelStore((s) => s.accumulateCost);
+
+  const selectedModel = useMemo(() => {
+    const config = models.find((model) => model.id === selectedModelId) || null;
+    if (!config || config.enabled === false) return null;
+    const provider = apiProviders.find((item) => item.id === config.providerId);
+    return {
+      ...config,
+      baseUrl: provider?.baseUrl || '',
+      token: provider?.token || '',
+    };
+  }, [apiProviders, models, selectedModelId]);
 
   const resolveModelName = useCallback((modelId: string) => {
     const mainModel = models.find((m) => m.modelId === modelId || m.id === modelId);
@@ -326,10 +340,19 @@ export function StoryEditor({
 
   const commitSections = useCallback((nextSections: StorySection[]) => {
     if (!selectedStory) return;
+    sectionsRef.current = nextSections;
     updateStory(selectedStory.id, {
       sections: nextSections,
     });
   }, [selectedStory, updateStory]);
+
+  const clearPendingSectionUpdates = useCallback(() => {
+    if (pendingSectionFlushTimeoutRef.current) {
+      clearTimeout(pendingSectionFlushTimeoutRef.current);
+      pendingSectionFlushTimeoutRef.current = null;
+    }
+    pendingSectionUpdatesRef.current.clear();
+  }, []);
 
   const flushPendingSectionUpdates = useCallback(() => {
     if (pendingSectionFlushTimeoutRef.current) {
@@ -615,8 +638,15 @@ export function StoryEditor({
     return null;
   }, [activeSectionId, sections, historyTick]);
 
-  const canUndo = !!(generationUndo && generationUndoReady) || !!activeEditor?.can().undo();
+  const hasGenerationUndo = Boolean(
+    selectedStory &&
+    generationUndo &&
+    generationUndoReady &&
+    generationUndo.storyId === selectedStory.id
+  );
+  const canUndo = hasGenerationUndo || !!activeEditor?.can().undo();
   const canRedo = !!activeEditor?.can().redo();
+  const canRegenerate = Boolean(selectedStory && selectedModel && (isGenerating || canUndo));
 
   const normalizedActiveSectionId = activeSectionId?.endsWith(':think')
     ? activeSectionId.slice(0, -':think'.length)
@@ -910,6 +940,83 @@ export function StoryEditor({
 
     completionEditorRef.current = null;
   }, []);
+
+  const handleUndo = useCallback(() => {
+    if (!selectedStory) return;
+    const generationSnapshot = consumeGenerationUndo({ storyId: selectedStory.id });
+    if (generationSnapshot) {
+      clearPendingSectionUpdates();
+      sectionsRef.current = generationSnapshot.sections;
+      updateStory(generationSnapshot.storyId, {
+        sections: generationSnapshot.sections,
+      });
+      setHistoryTick((t) => t + 1);
+      return;
+    }
+    if (!activeEditor) return;
+    activeEditor.chain().focus().undo().run();
+    setHistoryTick((t) => t + 1);
+  }, [activeEditor, clearPendingSectionUpdates, consumeGenerationUndo, selectedStory, updateStory]);
+
+  const handleRegenerate = useCallback(() => {
+    if (!selectedStory || !selectedModel) return;
+    if (!selectedModel.baseUrl.trim()) {
+      alert('Select a configured API provider for this model.');
+      return;
+    }
+
+    cancelCompletions();
+
+    const wasGenerating = useGenerationStore.getState().isGenerating;
+    if (wasGenerating) {
+      stopStoryGeneration();
+      const generationSnapshot = consumeGenerationUndo({ force: true, storyId: selectedStory.id });
+      if (generationSnapshot) {
+        clearPendingSectionUpdates();
+        sectionsRef.current = generationSnapshot.sections;
+        updateStory(generationSnapshot.storyId, {
+          sections: generationSnapshot.sections,
+        });
+        setHistoryTick((t) => t + 1);
+      } else if (activeEditor?.can().undo()) {
+        flushPendingSectionUpdates();
+        if (!activeEditor.isEditable) {
+          activeEditor.setEditable(true);
+        }
+        activeEditor.chain().focus().undo().run();
+        flushPendingSectionUpdates();
+        setHistoryTick((t) => t + 1);
+      }
+    } else {
+      const generationSnapshot = consumeGenerationUndo({ storyId: selectedStory.id });
+      if (generationSnapshot) {
+        clearPendingSectionUpdates();
+        sectionsRef.current = generationSnapshot.sections;
+        updateStory(generationSnapshot.storyId, {
+          sections: generationSnapshot.sections,
+        });
+        setHistoryTick((t) => t + 1);
+      } else if (activeEditor?.can().undo()) {
+        flushPendingSectionUpdates();
+        activeEditor.chain().focus().undo().run();
+        flushPendingSectionUpdates();
+        setHistoryTick((t) => t + 1);
+      } else {
+        return;
+      }
+    }
+
+    void startStoryGeneration();
+  }, [
+    activeEditor,
+    cancelCompletions,
+    clearPendingSectionUpdates,
+    consumeGenerationUndo,
+    flushPendingSectionUpdates,
+    selectedModel,
+    selectedStory,
+    updateStory,
+  ]);
 
   const acceptCompletion = useCallback((index: number) => {
     const item = completionItemsRef.current[index];
@@ -1221,19 +1328,7 @@ export function StoryEditor({
           })()}
           <div className="flex items-center gap-1 ml-1 shrink-0">
             <button
-              onClick={() => {
-                const generationSnapshot = consumeGenerationUndo();
-                if (generationSnapshot) {
-                  updateStory(generationSnapshot.storyId, {
-                    sections: generationSnapshot.sections,
-                  });
-                  setHistoryTick((t) => t + 1);
-                  return;
-                }
-                if (!activeEditor) return;
-                activeEditor.chain().focus().undo().run();
-                setHistoryTick((t) => t + 1);
-              }}
+              onClick={handleUndo}
               disabled={!canUndo || isGenerating}
               className="p-1.5 rounded text-gray-500 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
               title="Undo (Ctrl+Z)"
@@ -1255,6 +1350,27 @@ export function StoryEditor({
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M21 10H11a5 5 0 00-5 5v2M21 10l-4-4M21 10l-4 4" />
               </svg>
+            </button>
+            <button
+              type="button"
+              onClick={handleRegenerate}
+              disabled={!canRegenerate}
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded border border-gray-300 text-gray-600 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              title={
+                !selectedModel
+                  ? 'Select a model to regenerate'
+                  : isGenerating
+                    ? 'Stop current generation, undo, and generate again'
+                    : canUndo
+                      ? 'Undo and generate again'
+                      : 'Nothing to undo before regenerating'
+              }
+              aria-label="Regenerate"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+              <span>Regenerate</span>
             </button>
             <button
               type="button"

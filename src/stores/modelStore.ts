@@ -204,30 +204,41 @@ export const useModelStore = create<ModelState>()(
 // Generation state (not persisted)
 interface GenerationState {
   isGenerating: boolean;
+  generationRunId: number;
+  disableThinking: boolean;
   responseMetadata: ResponseMetadata | null;
   abortController: AbortController | null;
   generationUndo: { storyId: string; sections: StorySection[] } | null;
   generationUndoReady: boolean;
   
+  setDisableThinking: (value: boolean) => void;
   startGeneration: (snapshot?: { storyId: string; sections: StorySection[] }) => AbortController;
   markGenerationChanged: () => void;
-  consumeGenerationUndo: () => { storyId: string; sections: StorySection[] } | null;
-  stopGeneration: () => void;
+  consumeGenerationUndo: (options?: { force?: boolean; storyId?: string }) => { storyId: string; sections: StorySection[] } | null;
+  stopGeneration: (runId?: number) => void;
   setResponseMetadata: (metadata: Partial<ResponseMetadata>) => void;
   clearResponseMetadata: () => void;
 }
 
 export const useGenerationStore = create<GenerationState>()((set, get) => ({
   isGenerating: false,
+  generationRunId: 0,
+  disableThinking: false,
   responseMetadata: null,
   abortController: null,
   generationUndo: null,
   generationUndoReady: false,
+
+  setDisableThinking: (value) => {
+    set({ disableThinking: value });
+  },
   
   startGeneration: (snapshot) => {
     const controller = new AbortController();
+    const nextRunId = get().generationRunId + 1;
     set({
       isGenerating: true,
+      generationRunId: nextRunId,
       abortController: controller,
       generationUndo: snapshot
         ? {
@@ -264,23 +275,29 @@ export const useGenerationStore = create<GenerationState>()((set, get) => ({
     set({ generationUndoReady: true });
   },
 
-  consumeGenerationUndo: () => {
+  consumeGenerationUndo: (options) => {
     const state = get();
-    if (!state.generationUndo || !state.generationUndoReady) return null;
+    if (!state.generationUndo) return null;
+    if (!options?.force && !state.generationUndoReady) return null;
+    if (options?.storyId && state.generationUndo.storyId !== options.storyId) return null;
     set({ generationUndo: null, generationUndoReady: false });
     return state.generationUndo;
   },
   
-  stopGeneration: () => {
-    const controller = get().abortController;
+  stopGeneration: (runId) => {
+    const state = get();
+    if (runId !== undefined && state.generationRunId !== runId) {
+      return;
+    }
+    const controller = state.abortController;
     if (controller) {
       controller.abort();
     }
-    set((state) => ({
+    set((current) => ({
       isGenerating: false,
       abortController: null,
-      responseMetadata: state.responseMetadata
-        ? { ...state.responseMetadata, generationEndTime: Date.now() }
+      responseMetadata: current.responseMetadata
+        ? { ...current.responseMetadata, generationEndTime: Date.now() }
         : null,
     }));
   },
